@@ -122,6 +122,7 @@ Common constructor arguments:
 - `n_optima` — prior on how many optima the target has globally; use only when sure it has one or a few. Stops the initial multistart as soon as that many distinct optima are found (skipping the `min_starts` floor, so `n_optima=1` stops after the first converged start), or keeps it running until at least that many are found. Pass an `int` (exact) or `{'min': int, 'max': int}`.
 - `initial_points` — explicit starting points to activate; useful when you already know where the good regions are. They replace the global L-BFGS-B starts and are evaluated, not optimised.
 - `periodic` — parameters whose bounds span exactly one period (indices, or names with `parameter_names`), e.g. an angle on `[0, 2π]`. See [Periodic parameters](#periodic-parameters).
+- `derived_names` — names of the derived quantities the target returns with the log-likelihood. Needed for a projection over such quantities. See [Projections over derived quantities](#projections-over-derived-quantities).
 - `refine_initial_points` — run one L-BFGS-B optimisation over all parameters from every entry of `initial_points` before the grid points are activated. Default `False`. Without it the best initial point stands as the maximum unless a grid point exceeds it, so set it when the points are near the maximum but not known to be at it.
 - `use_clustering` — detect multiple modes during refinement. Default `True`.
 - `refinement_direct_eval` — skip optimization in the refinement run and just evaluate the interpolated point. Default `False`.
@@ -142,6 +143,54 @@ sampler = ProfileProjector(
     projections=[{'dims': ['delta', 'theta'], 'grid_points': [50, 50]}],
 )
 ```
+
+### Projections over derived quantities
+
+A projection can be laid over quantities that the target computes from the parameters, such as masses or cross sections, instead of over parameters. The target then returns these values with the log-likelihood. The projection names them and gives the range each grid axis covers:
+
+```python
+def target(p):
+    logL = ...
+    return logL, {'m_gluino': m_gl(p), 'm_lsp': m_lsp(p)}   # or an array in the order of derived_names
+
+sampler = ProfileProjector(
+    target_func=target, bounds=bounds, derived_names=['m_gluino', 'm_lsp'],
+    projections=[
+        {'dims': [0, 1], 'grid_points': [50, 50]},
+        {'derived': ['m_gluino', 'm_lsp'], 'ranges': [[500, 3000], [0, 1500]],
+         'grid_points': [50, 50]},
+    ])
+```
+
+In such a projection every parameter is profiled. A grid point stands for the cell around it, one grid spacing wide. Its value is the highest log-likelihood among the evaluations whose derived values fell inside the cell. No parameter can be fixed to put a point into a cell, so the stages of a scan work as follows.
+
+- DE and L-BFGS-B at a cell see `logL - penalty_scale * roi_threshold * d^2`, where `d` is the distance of the point's derived values outside the cell, in cell widths. The penalty steers the search and does not enter the reported value.
+- The finite-difference gradient of an L-BFGS-B run also gives the Jacobian of the derived quantities. Each step is the minimiser of the quadratic model with the faces of the cell that the step would cross as linear constraints. The line search runs on a merit function that adds the distance outside the cell. A run that converges on a face of the cell ends with one evaluation just inside it. These runs take their gradient by finite differences even if a `grad_func` is given, which the global starts still use.
+- A point passed to a cell from elsewhere (a neighbour's optimum, a pool point, a patching test) is first moved into the cell, with the Jacobian of the cell it comes from.
+- After patching, a recheck stage evaluates at every cell inside the region of interest the points of cells up to three grid steps away and of the pool, moved into the cell, and optimises from one that beats the cell's value. A cell is a slab of the parameter space and can hold several optima. A run of cells that all follow the lower one shows no jump between neighbours, which is what patching looks for.
+- Patching or the recheck can lift a cell into the region of interest whose own optimisation ended below it. Its neighbours are then activated, and the optimisation, patching and the recheck run again for them, at most three times.
+- The early DE exit is off.
+
+A cell without a value has no evaluation inside it: either the derived quantities cannot take those values within the bounds, or the scan did not reach the cell. The result does not tell the two apart. In the exported solution a cell holds the derived values of its point under `'derived'`, and `full_params` is the whole point.
+
+The settings are in `advanced_config['derived']`. `penalty_scale` (default 0.3) is the penalty for a point one cell width outside the cell, in units of `roi_threshold`. `recheck_max_polishes` (default 0) makes the recheck also optimise from that many points of other optima within 1.0 of a cell's value. With 2, the first case of the table below ended with 99 % of the cells within 0.01 of the reference where the default gives 96 %, at four times the evaluations.
+
+Limits. A projection over derived quantities costs more than one over parameters, because every cell is an optimisation over all parameters with a constraint. It cannot be combined with `grid_refinement_factor`, and it is not overlapped with other projections (`cross_projection.eager_start`). Where the gradients of two derived quantities are parallel the constraints on a step are dependent, and the run takes the unconstrained step with the merit function instead. The GAMBIT plugin does not pass derived quantities.
+
+Measured on the 4D Himmelblau function, on 51 x 51 grid points, with the maximum over each cell from a constrained optimisation as reference (two or three seeds per case):
+
+| Derived quantities | Cells inside the region of interest within 0.1 of the reference | Evaluations after the global starts |
+|---|---|---|
+| `x0 + x2`, `x1 + x3` | 99.8 to 99.9 % | 53k |
+| `x0 * x2`, `x1 * x3` | 100 % | 137k |
+| `sin(x0) + x1 * x3 / 2`, `exp(x2 / 4) - x1^2 / 10` | 99.1 to 99.5 % | 228k |
+| radius and angle of `(x0, x1)` | 99.7 to 99.9 % | 118k |
+| `x0 * x1 - x2 * x3`, `(x0^2 + x1^2 - x2^2 - x3^2) / 4` | 96.2 to 96.5 % | 203k |
+| 1D profiles over single quantities of the above | 100 % | 2k to 5k |
+
+A projection over the parameters `x0` and `x1` on the same grid takes about 10k evaluations after the global starts. In the fifth case the cells that miss end 0.1 to 0.5 short.
+
+A cell gets its optima from the global starts, from its neighbours and from the pool. Where the cells hold several optima of nearly equal height, a stretch of cells can end in a lower one that none of these sources replaces. On a toy neutrino oscillation likelihood with nine parameters, two 2D projections over predictions of the fit ended with 94 and 99 % of the cells within 0.1 of the best value known per cell, after 680k and 280k evaluations. Of four 1D profiles two reached 92 and 100 %, and two 67 and 87 %.
 
 ### User-supplied gradients
 
@@ -165,7 +214,7 @@ Only the L-BFGS-B paths use the gradient; DE is gradient-free. `sampler.target_c
 
 ### Sample file formats
 
-Each evaluated point is one row of the sample file: `[params…, logL, phase]` — the `n_dims` parameter values, the target value, and an integer phase tag for the algorithm stage that produced the point. The whole run logs to one file; filtering on the phase column recovers any subset (e.g. the volume-sampling points). The format follows the `samples_output_file` extension:
+Each evaluated point is one row of the sample file: `[params…, logL, phase]` — the `n_dims` parameter values, the target value, and an integer phase tag for the algorithm stage that produced the point. With `derived_names` the derived values follow as further columns, `[params…, logL, phase, derived…]`, NaN where an evaluation returned none. The whole run logs to one file; filtering on the phase column recovers any subset (e.g. the volume-sampling points). The format follows the `samples_output_file` extension:
 
 | Extension        | Format      | Notes                                                                 |
 |------------------|-------------|-----------------------------------------------------------------------|
@@ -178,7 +227,7 @@ Phase values (`paraprof.PHASE_*`, with descriptions in `paraprof.PHASE_LEGEND`):
 |-------|----------|---------|
 | `0` | `PHASE_INITIAL` | initial optimization (global maxima / basin detection) |
 | `1` | `PHASE_SCAN` | projection-grid scan (activation, DE, grid polish) |
-| `2` | `PHASE_REFINE` | grid refinement and patching |
+| `2` | `PHASE_REFINE` | grid refinement, patching, and the recheck of a projection over derived quantities |
 | `4` | `PHASE_VOLUME` | volume sampling (ensemble of MCMC walkers) |
 
 Phase `3` was the suspect-cell recheck, a stage that no longer exists; sample files of earlier versions can hold it.
@@ -195,7 +244,7 @@ from paraprof import combine_samples, read_samples, write_samples, PHASE_VOLUME
 combine_samples(glob.glob("run_*/samples.*"), "all_samples.h5")
 
 samples = read_samples("all_samples.h5")   # (n_samples, n_dims + 2) array
-n_dims = samples.shape[1] - 2
+n_dims = samples.shape[1] - 2                # less the number of derived quantities, if any
 params, target, phase = samples[:, :n_dims], samples[:, n_dims], samples[:, -1]
 
 write_samples(samples[target > target.max() - 4.0], "roi.csv")        # filter by logL
@@ -265,6 +314,8 @@ Pass an `advanced_config` dict to set these:
 | `basin_detection.batch_size`                  | `None`             | Optimizations kept in flight at once in the rolling multistart. `None` = FD-aware auto (≈ `n_workers` / per-gradient finite-difference fan-out, floored at 2). |
 | `basin_detection.undiscovered_threshold`      | `0.5`              | Stop once the expected number of undiscovered ROI optima falls below this. Higher = stops sooner; `0` disables early stopping (the stage then runs the full `n_initial_optimizations`). |
 | `basin_detection.min_starts`                  | `None`             | Minimum starts before the stopping rule may fire. `None` = `max(10, 3·n_dims)` (capped at `n_initial_optimizations`). |
+| `derived.penalty_scale`                       | `0.3`              | Projections over derived quantities: penalty for a point one cell width outside its cell, in units of `roi_threshold`. |
+| `derived.recheck_max_polishes`                | `0`                | Projections over derived quantities: further points of other optima that the recheck optimises from, per cell. |
 
 **L-BFGS-B on a target with numerical noise.** A likelihood that contains an iterative solver, a tabulated input or an ill-conditioned linear solve returns values that scatter between neighbouring points. A finite-difference step sized for double precision then measures that scatter instead of the slope. With `lbfgsb.fd_step='auto'` paraprof estimates the noise before the first optimisation (the ECNoise procedure of Moré and Wild, about 60 evaluations) and logs it together with the step it chooses:
 
@@ -282,7 +333,7 @@ See the `ProfileProjector` docstring for the full structure. Some internal setti
 
 ### Projection options
 
-Each projection is a dict. Required: `dims` (parameter indices) and `grid_points` (resolution per dimension). Optional: `optimization_method` (`'de'` or `'lbfgsb'`, default `'de'`), `patch_coarse_grid` (default `True`), `patch_refined_grid` (default `False`), `grid_refinement_factor` (integer > 1 to enable refinement), and `refinement_method` (default `'linear'`).
+Each projection is a dict. Required: `dims` (parameter indices) and `grid_points` (resolution per dimension). A projection over derived quantities has `derived` (names) and `ranges` (one `[lo, hi]` per name) instead of `dims`. Optional: `optimization_method` (`'de'` or `'lbfgsb'`, default `'de'`), `patch_coarse_grid` (default `True`), `patch_refined_grid` (default `False`), `grid_refinement_factor` (integer > 1 to enable refinement), and `refinement_method` (default `'linear'`).
 
 ## Visualization
 
@@ -317,7 +368,7 @@ paraprof/
 │   ├── sampler.py            # ProfileProjector (state + config)
 │   ├── master.py             # Master event loop
 │   ├── worker.py             # Worker event loop
-│   ├── jobs/                 # Optimization jobs (LBFGSB, DE, activation, patching, noise estimate)
+│   ├── jobs/                 # Optimization jobs (LBFGSB, DE, activation, patching, noise estimate, derived recheck)
 │   ├── interpolation.py      # Grid interpolation + clustering for refinement
 │   ├── visualization.py      # Plot helpers
 │   ├── nuisance_wrapper.py   # Wrap test functions with nuisance parameters
