@@ -7,6 +7,7 @@ import time
 import numpy as np
 import sys
 
+from .derived_constants import RECHECK_MAX_WAVES
 from .exceptions import ConfigurationError
 from .logger import setup_logger
 from .phases import phase_for_job_type
@@ -84,11 +85,22 @@ def terminate_workers(comm, myrank=0):
 def _eager_eligible(sampler, projection_config):
     """Whether a projection may overlap with others (cross_projection
     eager_start). Not with grid refinement, whose second pass keeps state
-    outside the per-projection state, and not without profiled parameters."""
+    outside the per-projection state, not without profiled parameters, and
+    not over derived quantities, where every evaluation is booked into the
+    cell of the projection being run."""
     factor = projection_config.get('grid_refinement_factor', None)
     if factor is not None and factor > 1:
         return False
+    if 'derived' in projection_config:
+        return False
     return len(projection_config['dims']) < sampler.dims
+
+
+def _projection_label(projection_config):
+    """What a projection is laid over, for log lines."""
+    if 'derived' in projection_config:
+        return f"Derived quantities: {projection_config['derived']}"
+    return f"Dimensions: {projection_config['dims']}"
 
 
 def _collect_solution(sampler, projection_config, save_plots, plot_settings, myrank,
@@ -97,8 +109,11 @@ def _collect_solution(sampler, projection_config, save_plots, plot_settings, myr
     sampler._flush_samples_buffer()
     if save_plots:
         from .visualization import plot_profiles
-        dims_str = "_".join(map(str, projection_config['dims']))
-        plot_profiles(sampler, f"profile_plot_rank_{myrank}_dims_{dims_str}_{grid}", plot_settings)
+        if 'derived' in projection_config:
+            dims_str = "derived_" + "_".join(map(str, projection_config['derived']))
+        else:
+            dims_str = "dims_" + "_".join(map(str, projection_config['dims']))
+        plot_profiles(sampler, f"profile_plot_rank_{myrank}_{dims_str}_{grid}", plot_settings)
     return sampler.export_grid_solution()
 
 
@@ -124,7 +139,7 @@ class _EagerProjections:
         logger.info("=" * 80)
         logger.info(f"=== Starting Projection {index + 1}/{len(self.projections)} "
                     f"on idle workers ===")
-        logger.info(f"=== Dimensions: {config['dims']} ===")
+        logger.info(f"=== {_projection_label(config)} ===")
         logger.info("=" * 80)
         return index, config
 
@@ -308,7 +323,7 @@ def run_all_projections(comm, sampler, projections,
 
         logger.info("=" * 80)
         logger.info(f"=== Starting Projection {proj_idx + 1}/{len(projections)} ===")
-        logger.info(f"=== Dimensions: {projection_config['dims']} ===")
+        logger.info(f"=== {_projection_label(projection_config)} ===")
         logger.info("=" * 80)
 
         # Reset sampler for new projection (except first)
@@ -390,7 +405,8 @@ def _volume_eval_batch(comm, sampler, logger, items, myrank):
         _log_worker_error(result, sampler, logger)
         target_val = result['target_val']
         sampler._register_target_call(
-            result['params'], target_val, phase=phase_for_job_type('VOLUME'))
+            result['params'], target_val, phase=phase_for_job_type('VOLUME'),
+            derived=result.get('derived'))
         if target_val > sampler.global_max_target_val:
             logger.warning(
                 f"--- Volume sampling found a NEW GLOBAL MAX: "
@@ -646,6 +662,13 @@ class _ProjectionRun:
         self.patching_wave_test_jobs = set()       # IDs of test jobs in current wave
         self.patching_wave_lbfgsb_jobs = set()     # IDs of L-BFGS-B jobs spawned by current wave
 
+        # Recheck waves of a projection over derived quantities, as for patching
+        self.recheck_wave_number = 0
+        self.recheck_updated_last_wave = None
+        self.recheck_wave_baseline_fitness = {}
+        self.recheck_wave_test_jobs = set()
+        self.recheck_wave_lbfgsb_jobs = set()
+
         # Rolling initial optimization (basin detection): keep
         # `initial_opt_batch_size` global L-BFGS-B starts in flight until the
         # stopping rule trips or `initial_opt_cap` starts have been made.
@@ -732,6 +755,11 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
             if sampler.patch_coarse_grid and not sampler.direct_eval_mode:
                 stages.append('PATCHING_WAVES')
 
+            # Projection over derived quantities: recheck every cell with
+            # the points of other cells (see _derived_recheck_cells).
+            if sampler.derived_mode and not sampler.direct_eval_mode:
+                stages.append('DERIVED_RECHECK_WAVES')
+
             if sampler.direct_eval_mode:
                 logger.info("--- Direct Evaluation Mode: No profiled parameters ---")
                 logger.info("    Patching automatically disabled")
@@ -772,7 +800,8 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
         """Add tasks to appropriate priority queue based on job type."""
         if job is not None and _is_ahead(job):
             R.ahead_tasks.extend(tasks)
-        elif job_type in ['NOISE_ESTIMATE', 'PERIODIC_CHECK', 'INITIAL_OPTIMIZATION', 'LBFGSB', 'REFINEMENT_LBFGSB', 'LBFGSB_LOOP', 'PATCHING_TEST', 'PATCHING_LBFGSB']:
+        elif job_type in ['NOISE_ESTIMATE', 'PERIODIC_CHECK', 'INITIAL_OPTIMIZATION', 'LBFGSB', 'REFINEMENT_LBFGSB', 'LBFGSB_LOOP', 'PATCHING_TEST', 'PATCHING_LBFGSB',
+                          'DERIVED_SNAP', 'DERIVED_RECHECK', 'DERIVED_RECHECK_LBFGSB']:
             R.high_prio_tasks.extend(tasks)
         else:
             # DE_GRID_POINT, ACTIVATION go to low priority
@@ -1042,6 +1071,34 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
             # Wave completion is checked when its jobs finish.
             pass
 
+        elif R.current_stage == 'DERIVED_RECHECK_WAVES':
+            if R.recheck_wave_number >= RECHECK_MAX_WAVES:
+                logger.info(f"--- Master: Max recheck waves ({RECHECK_MAX_WAVES}) reached. ---")
+                R.next_stage()
+                return True
+
+            logger.info(f"--- Master: Starting Recheck Wave {R.recheck_wave_number} ---")
+            new_jobs, next_job_id = sampler.create_derived_recheck_jobs(
+                wave_number=R.recheck_wave_number,
+                updated_points_last_wave=R.recheck_updated_last_wave,
+                next_job_id=next_job_id
+            )
+            if not new_jobs:
+                logger.info("--- Master: Nothing to recheck. Ending the recheck. ---")
+                R.next_stage()
+                return True
+
+            R.recheck_wave_baseline_fitness = {
+                idx: state['best_fitness']
+                for idx, state in sampler.population.items()
+            }
+            R.recheck_wave_test_jobs = {j.id for j in new_jobs}
+            R.recheck_wave_lbfgsb_jobs = set()
+            R.current_stage = 'WAITING_FOR_DERIVED_RECHECK_WAVE'
+
+        elif R.current_stage == 'WAITING_FOR_DERIVED_RECHECK_WAVE':
+            pass
+
         elif R.current_stage == 'REFINEMENT_LBFGSB':
             # L-BFGS-B from starts interpolated from the coarse grid.
             new_jobs, next_job_id = sampler.create_refinement_lbfgsb_jobs(next_job_id)
@@ -1058,6 +1115,7 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
         # Looping and waiting stages stay current; the others advance.
         if R.current_stage not in ['DE_LOOP', 'LBFGSB_LOOP',
                                  'WAITING_FOR_PATCHING_WAVE',
+                                 'WAITING_FOR_DERIVED_RECHECK_WAVE',
                                  'WAITING_FOR_INITIAL_OPT']:
              R.next_stage()
         return False
@@ -1092,9 +1150,13 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
 
             _log_worker_error(result, sampler, logger)
             _log_user_gradient_error(result, sampler, logger)
+            # A projection over derived quantities is never overlapped
+            # with another, so the sampler holds its state when its
+            # evaluations are booked into cells here.
             sampler._register_target_call(
                 result['params'], result['target_val'],
-                phase=phase_for_job_type(result['context'].get('type')))
+                phase=phase_for_job_type(result['context'].get('type')),
+                derived=result.get('derived'))
 
             job_id = result['context'].get('job_id', -1)
             if job_id not in R.active_jobs:
@@ -1117,29 +1179,43 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
                 # Track wave-based patching jobs
                 is_patch_test_job = job_id_finished in R.patching_wave_test_jobs
                 is_patch_lbfgsb_job = job_id_finished in R.patching_wave_lbfgsb_jobs
+                is_recheck_test_job = job_id_finished in R.recheck_wave_test_jobs
+                is_recheck_lbfgsb_job = job_id_finished in R.recheck_wave_lbfgsb_jobs
 
                 if is_patch_test_job:
                     R.patching_wave_test_jobs.remove(job_id_finished)
                 if is_patch_lbfgsb_job:
                     R.patching_wave_lbfgsb_jobs.remove(job_id_finished)
+                if is_recheck_test_job:
+                    R.recheck_wave_test_jobs.remove(job_id_finished)
+                if is_recheck_lbfgsb_job:
+                    R.recheck_wave_lbfgsb_jobs.remove(job_id_finished)
 
                 # Updates the sampler state; may return a new job.
                 spawn_result = job.on_finish(next_job_id)
                 del R.active_jobs[job_id_finished]
 
                 if spawn_result:
-                    new_job, next_job_id = spawn_result
-                    R.active_jobs[new_job.id] = new_job
-                    initial_tasks = new_job.start()
+                    spawned, next_job_id = spawn_result
+                    # one job, or a list of them (a recheck that polishes several seeds)
+                    for new_job in (spawned if isinstance(spawned, list) else [spawned]):
+                        R.active_jobs[new_job.id] = new_job
+                        initial_tasks = new_job.start()
 
-                    # Track child jobs spawned within a wave so the wave's
-                    # completion check knows to wait for them.
-                    if is_patch_test_job and new_job.type == 'PATCHING_LBFGSB':
-                        R.patching_wave_lbfgsb_jobs.add(new_job.id)
+                        # Track child jobs spawned within a wave so the wave's
+                        # completion check knows to wait for them. A cell run
+                        # of a projection over derived quantities can end
+                        # with one more evaluation (DERIVED_SNAP).
+                        if ((is_patch_test_job and new_job.type == 'PATCHING_LBFGSB')
+                                or (is_patch_lbfgsb_job and new_job.type == 'DERIVED_SNAP')):
+                            R.patching_wave_lbfgsb_jobs.add(new_job.id)
+                        if ((is_recheck_test_job and new_job.type == 'DERIVED_RECHECK_LBFGSB')
+                                or (is_recheck_lbfgsb_job and new_job.type == 'DERIVED_SNAP')):
+                            R.recheck_wave_lbfgsb_jobs.add(new_job.id)
 
-                    # Add to correct priority queue
-                    _queue_tasks(initial_tasks, new_job.type)
-                    _offer_speculation(new_job)
+                        # Add to correct priority queue
+                        _queue_tasks(initial_tasks, new_job.type)
+                        _offer_speculation(new_job)
 
                 if job.type in ('LBFGSB_LOOP', 'DE_GRID_POINT'):
                     R.optimisations_finished += 1
@@ -1219,6 +1295,22 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
                     else:
                         # No updates, patching converged
                         logger.info("--- Master: No updates in wave. Patching converged. ---")
+                        R.next_stage()
+
+                # Check if the recheck wave is now complete
+                if R.current_stage == 'WAITING_FOR_DERIVED_RECHECK_WAVE' and \
+                   not R.recheck_wave_test_jobs and not R.recheck_wave_lbfgsb_jobs:
+
+                    updated_points = [
+                        idx for idx, state in sampler.population.items()
+                        if state['best_fitness'] > R.recheck_wave_baseline_fitness.get(idx, -np.inf)]
+                    logger.info(f"--- Master: Recheck Wave {R.recheck_wave_number} complete. "
+                                f"Updated {len(updated_points)} points ---")
+                    if updated_points:
+                        R.recheck_updated_last_wave = updated_points
+                        R.recheck_wave_number += 1
+                        R.current_stage = 'DERIVED_RECHECK_WAVES'
+                    else:
                         R.next_stage()
 
                 # Basin detection: on_finish has clustered the job's optimum;

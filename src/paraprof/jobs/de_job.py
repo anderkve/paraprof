@@ -132,7 +132,7 @@ class DEGridPointJob(Job):
     def process_result(self, result):
         """Keep the trial vector if it beats the member it was made from."""
         point_idx = result['context']['point_idx']
-        trial_fitness = result['target_val']
+        trial_fitness = self.sampler.fitness_for_cell(result, self.grid_idx)
 
         if point_idx not in self.trial_params:
             logger.warning(f"Warning: Received result for DE point_idx {point_idx} with no trial vector. Ignoring.")

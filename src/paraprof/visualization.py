@@ -10,9 +10,45 @@ from .logger import get_logger
 logger = get_logger()
 
 
+def _is_derived(sampler):
+    return getattr(sampler, 'derived_mode', False)
+
+
 def _cell_values(sampler):
-    """(grid index, best target value) of every activated grid point."""
+    """(grid index, best target value) of every activated grid point. In a
+    projection over derived quantities: of every activated cell that an
+    evaluation fell into, with the best value inside it."""
+    if _is_derived(sampler):
+        return [(grid_idx, sampler.derived_cell_best[grid_idx][0])
+                for grid_idx in sampler.population if grid_idx in sampler.derived_cell_best]
     return [(grid_idx, state['best_fitness']) for grid_idx, state in sampler.population.items()]
+
+
+def _cell_params(sampler):
+    """(grid index, profiled parameters of the best point) of every finished grid point."""
+    if sampler.direct_eval_mode:
+        return []
+    if _is_derived(sampler):
+        return [(grid_idx, sampler.derived_cell_best[grid_idx][1][sampler.profiled_dims])
+                for grid_idx, state in sampler.population.items()
+                if state['status'] == 'done' and grid_idx in sampler.derived_cell_best]
+    return [(grid_idx, state['profiled_params'][np.argmax(state['fitnesses'])])
+            for grid_idx, state in sampler.population.items() if state['status'] == 'done']
+
+
+def _axis_labels(sampler, word):
+    """One label per grid axis: ``word`` and the parameter index, or the name
+    of the derived quantity in a projection over those."""
+    if _is_derived(sampler):
+        return [sampler.derived_names[i] for i in sampler.derived_idx]
+    return [f'{word} {d}' for d in sampler.projection_dims]
+
+
+def _axis_ids(sampler):
+    """Parameter indices of the grid axes, or the names of the derived quantities."""
+    if _is_derived(sampler):
+        return [sampler.derived_names[i] for i in sampler.derived_idx]
+    return sampler.projection_dims
 
 
 def plot_profiles(sampler, filename, plot_settings=None):
@@ -80,7 +116,8 @@ def _plot_1d_profile(sampler, filename, plot_settings):
     fig, ax = plt.subplots(figsize=(12, 8))
     ax.tick_params(axis='both', labelsize=20)
 
-    dim = sampler.projection_dims[0]
+    name = _axis_labels(sampler, 'Parameter')[0]
+    short = _axis_labels(sampler, 'param')[0]
 
     ax.plot(grid_axis[valid_mask], profile_1d[valid_mask], 'b-', linewidth=2, label='Profile Likelihood')
     ax.scatter(grid_axis[valid_mask], profile_1d[valid_mask], c='blue', s=20, zorder=5)
@@ -109,12 +146,12 @@ def _plot_1d_profile(sampler, filename, plot_settings):
             level = best_fit_loglike + delta
             ax.axhline(y=level, color='gray', linestyle='--', alpha=0.7, label=label)
 
-    title = f'1D Profile Likelihood for Parameter {dim}'
+    title = f'1D Profile Likelihood for {name}'
     if best_fit_x is not None:
-        title += (f'\nBest fit: param {dim} = {best_fit_x:.3e}, '
+        title += (f'\nBest fit: {short} = {best_fit_x:.3e}, '
                   f'log L = {best_fit_loglike:.3e}')
     ax.set_title(title, fontsize=20)
-    ax.set_xlabel(f'Parameter {dim}', fontsize=24)
+    ax.set_xlabel(name, fontsize=24)
     ax.set_ylabel('Log Likelihood', fontsize=24)
     ax.legend(fontsize=18)
     ax.grid(True, linestyle='--', alpha=0.5)
@@ -142,7 +179,8 @@ def _plot_2d_profile(sampler, filename, plot_settings):
     ax = axes[0]
     ax.tick_params(axis='both', labelsize=15)
 
-    dim1, dim2 = sampler.projection_dims
+    name1, name2 = _axis_labels(sampler, 'Parameter')
+    short1, short2 = _axis_labels(sampler, 'param')
 
     profile_2d = np.full(sampler.grid_shape, -np.inf)
     for grid_idx, fitness in _cell_values(sampler):
@@ -192,14 +230,17 @@ def _plot_2d_profile(sampler, filename, plot_settings):
                    c='white', s=120, marker='*', edgecolor='black',
                    linewidth=1.0, label='Best fit', zorder=11)
 
-    title = f'Profile likelihood for parameters {sampler.projection_dims}'
+    if _is_derived(sampler):
+        title = f'Profile likelihood for {name1}, {name2}'
+    else:
+        title = f'Profile likelihood for parameters {sampler.projection_dims}'
     if best_fit_coords is not None:
-        title += (f'\nBest fit: param {dim1} = {best_fit_coords[0]:.3e}, '
-                  f'param {dim2} = {best_fit_coords[1]:.3e}, '
+        title += (f'\nBest fit: {short1} = {best_fit_coords[0]:.3e}, '
+                  f'{short2} = {best_fit_coords[1]:.3e}, '
                   f'log L = {best_fit_loglike:.3e}')
     ax.set_title(title, fontsize=15)
-    ax.set_xlabel(f'Parameter {dim1}', fontsize=15)
-    ax.set_ylabel(f'Parameter {dim2}', fontsize=15)
+    ax.set_xlabel(name1, fontsize=15)
+    ax.set_ylabel(name2, fontsize=15)
     ax.legend(fontsize=13)
     ax.grid(True, linestyle='--', alpha=0.5)
 
@@ -233,7 +274,8 @@ def _plot_nd_profile(sampler, filename, plot_settings):
     contour_levels = plot_settings.get('contour_levels', [-3.0, -1.0])
 
     n_dims = sampler.n_proj_dims
-    dims = sampler.projection_dims
+    dims = _axis_ids(sampler)
+    names = _axis_labels(sampler, 'Param')
 
     max_likelihood = -np.inf
     max_grid_idx = None
@@ -288,8 +330,8 @@ def _plot_nd_profile(sampler, filename, plot_settings):
                   c='white', s=120, marker='*', edgecolor='black',
                   linewidth=1.0, label='Best fit', zorder=10)
 
-        ax.set_xlabel(f'Param {dims[dim_i]}')
-        ax.set_ylabel(f'Param {dims[dim_j]}')
+        ax.set_xlabel(names[dim_i])
+        ax.set_ylabel(names[dim_j])
         ax.set_title(f'Dims {dims[dim_i]}-{dims[dim_j]}')
         ax.grid(True, linestyle='--', alpha=0.3)
 
@@ -302,7 +344,8 @@ def _plot_nd_profile(sampler, filename, plot_settings):
 
     mode_str = "Max Slice" if slice_mode == 'max' else "Marginalized"
     max_coords = sampler._get_grid_coords_from_indices(max_grid_idx)
-    best_fit_str = ', '.join(f'param {dims[k]} = {max_coords[k]:.3e}'
+    shorts = _axis_labels(sampler, 'param')
+    best_fit_str = ', '.join(f'{shorts[k]} = {max_coords[k]:.3e}'
                              for k in range(n_dims))
     fig.suptitle(f'{n_dims}D Profile Likelihood - {mode_str} Projections\n'
                  f'Dimensions: {dims}\n'
@@ -394,19 +437,14 @@ def _plot_1d_profiled_params(sampler, base_filename, plot_settings):
     if n_prof == 1:
         axes = [axes]
 
-    proj_dim = sampler.projection_dims[0]
+    proj_name = _axis_labels(sampler, 'Parameter')[0]
 
     for prof_idx in range(n_prof):
         ax = axes[prof_idx]
         prof_param_values = np.full(len(grid_axis), np.nan)
 
-        for grid_idx, state in sampler.population.items():
-            if sampler.direct_eval_mode:
-                continue
-            if state['status'] == 'done':
-                best_ind_idx = np.argmax(state['fitnesses'])
-                profiled_params = state['profiled_params'][best_ind_idx]
-                prof_param_values[grid_idx[0]] = profiled_params[prof_idx]
+        for grid_idx, profiled_params in _cell_params(sampler):
+            prof_param_values[grid_idx[0]] = profiled_params[prof_idx]
 
         prof_dim = sampler.profiled_dims[prof_idx]
 
@@ -418,7 +456,7 @@ def _plot_1d_profiled_params(sampler, base_filename, plot_settings):
         ax.axhline(y=param_bounds[0], color='red', linestyle='--', alpha=0.5, label='Bounds')
         ax.axhline(y=param_bounds[1], color='red', linestyle='--', alpha=0.5)
 
-        ax.set_xlabel(f'Parameter {proj_dim} (projection)', fontsize=12)
+        ax.set_xlabel(f'{proj_name} (projection)', fontsize=12)
         ax.set_ylabel(f'Optimal parameter {prof_dim}', fontsize=12)
         ax.set_title(f'Optimal profiled parameter {prof_dim} vs projection dimension', fontsize=12)
         ax.legend()
@@ -440,18 +478,13 @@ def _plot_2d_profiled_params(sampler, base_filename, plot_settings):
     filetype = plot_settings.get('filetype', 'png')
     n_prof = sampler.n_prof_dims
 
-    dim1, dim2 = sampler.projection_dims
+    name1, name2 = _axis_labels(sampler, 'Parameter')
 
     for prof_idx in range(n_prof):
         prof_param_grid = np.full(sampler.grid_shape, np.nan)
 
-        for grid_idx, state in sampler.population.items():
-            if sampler.direct_eval_mode:
-                continue
-            if state['status'] == 'done':
-                best_ind_idx = np.argmax(state['fitnesses'])
-                profiled_params = state['profiled_params'][best_ind_idx]
-                prof_param_grid[grid_idx] = profiled_params[prof_idx]
+        for grid_idx, profiled_params in _cell_params(sampler):
+            prof_param_grid[grid_idx] = profiled_params[prof_idx]
 
         prof_dim = sampler.profiled_dims[prof_idx]
         param_bounds = sampler.bounds[prof_dim]
@@ -483,8 +516,8 @@ def _plot_2d_profiled_params(sampler, base_filename, plot_settings):
                        edgecolor='black', lw=0.5, label='Active DE Points')
 
         ax.set_title(f'Optimal profiled parameter {prof_dim}')
-        ax.set_xlabel(f'Parameter {dim1}')
-        ax.set_ylabel(f'Parameter {dim2}')
+        ax.set_xlabel(name1)
+        ax.set_ylabel(name2)
         ax.legend()
         ax.grid(True, linestyle='--', alpha=0.5)
 
@@ -508,7 +541,8 @@ def _plot_nd_profiled_params(sampler, base_filename, plot_settings):
     slice_mode = plot_settings.get('slice_mode', 'max')
     n_prof = sampler.n_prof_dims
     n_dims = sampler.n_proj_dims
-    dims = sampler.projection_dims
+    dims = _axis_ids(sampler)
+    names = _axis_labels(sampler, 'Param')
 
     max_likelihood = -np.inf
     max_grid_idx = None
@@ -529,13 +563,8 @@ def _plot_nd_profiled_params(sampler, base_filename, plot_settings):
         param_bounds = sampler.bounds[prof_dim]
 
         prof_param_grid = np.full(sampler.grid_shape, np.nan)
-        for grid_idx, state in sampler.population.items():
-            if sampler.direct_eval_mode:
-                continue
-            if state['status'] == 'done':
-                best_ind_idx = np.argmax(state['fitnesses'])
-                profiled_params = state['profiled_params'][best_ind_idx]
-                prof_param_grid[grid_idx] = profiled_params[prof_idx]
+        for grid_idx, profiled_params in _cell_params(sampler):
+            prof_param_grid[grid_idx] = profiled_params[prof_idx]
 
         n_cols = min(3, n_pairs)
         n_rows = (n_pairs + n_cols - 1) // n_cols
@@ -571,8 +600,8 @@ def _plot_nd_profiled_params(sampler, base_filename, plot_settings):
                           c='red', s=100, marker='*', edgecolor='white',
                           linewidth=1.5, label='Global Max', zorder=10)
 
-            ax.set_xlabel(f'Param {dims[dim_i]}')
-            ax.set_ylabel(f'Param {dims[dim_j]}')
+            ax.set_xlabel(names[dim_i])
+            ax.set_ylabel(names[dim_j])
             ax.set_title(f'Dims {dims[dim_i]}-{dims[dim_j]}')
             ax.grid(True, linestyle='--', alpha=0.3)
 
