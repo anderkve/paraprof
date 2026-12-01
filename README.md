@@ -151,46 +151,18 @@ A projection can be laid over quantities that the target computes from the param
 ```python
 def target(p):
     logL = ...
-    return logL, {'m_gluino': m_gl(p), 'm_lsp': m_lsp(p)}   # or an array in the order of derived_names
+    return logL, {'m1': mass_1(p), 'm2': mass_2(p)}   # or an array in the order of derived_names
 
 sampler = ProfileProjector(
-    target_func=target, bounds=bounds, derived_names=['m_gluino', 'm_lsp'],
-    projections=[
-        {'dims': [0, 1], 'grid_points': [50, 50]},
-        {'derived': ['m_gluino', 'm_lsp'], 'ranges': [[500, 3000], [0, 1500]],
-         'grid_points': [50, 50]},
-    ])
+    target_func=target, bounds=bounds, derived_names=['m1', 'm2'],
+    projections=[{'derived': ['m1', 'm2'], 'ranges': [[500, 3000], [0, 1500]],
+                  'grid_points': [50, 50]}],
+)
 ```
 
-In such a projection every parameter is profiled. A grid point stands for the cell around it, one grid spacing wide. Its value is the highest log-likelihood among the evaluations whose derived values fell inside the cell. No parameter can be fixed to put a point into a cell, so the stages of a scan work as follows.
+Every parameter is profiled in such a projection. A grid point stands for the cell around it, and its value is the highest log-likelihood among the evaluations whose derived values fell inside the cell. A cell without a value has no evaluation inside it: either the derived quantities cannot take those values within the bounds, or the scan did not reach the cell.
 
-- DE and L-BFGS-B at a cell see `logL - penalty_scale * roi_threshold * d^2`, where `d` is the distance of the point's derived values outside the cell, in cell widths. The penalty steers the search and does not enter the reported value.
-- The finite-difference gradient of an L-BFGS-B run also gives the Jacobian of the derived quantities. Each step is the minimiser of the quadratic model with the faces of the cell that the step would cross as linear constraints. The line search runs on a merit function that adds the distance outside the cell. A run that converges on a face of the cell ends with one evaluation just inside it. These runs take their gradient by finite differences even if a `grad_func` is given, which the global starts still use.
-- A point passed to a cell from elsewhere (a neighbour's optimum, a pool point, a patching test) is first moved into the cell, with the Jacobian of the cell it comes from.
-- After patching, a recheck stage evaluates at every cell inside the region of interest the points of cells up to three grid steps away and of the pool, moved into the cell, and optimises from one that beats the cell's value. A cell is a slab of the parameter space and can hold several optima. A run of cells that all follow the lower one shows no jump between neighbours, which is what patching looks for.
-- Patching or the recheck can lift a cell into the region of interest whose own optimisation ended below it. Its neighbours are then activated, and the optimisation, patching and the recheck run again for them, at most three times.
-- The early DE exit is off.
-
-A cell without a value has no evaluation inside it: either the derived quantities cannot take those values within the bounds, or the scan did not reach the cell. The result does not tell the two apart. In the exported solution a cell holds the derived values of its point under `'derived'`, and `full_params` is the whole point.
-
-The settings are in `advanced_config['derived']`. `penalty_scale` (default 0.3) is the penalty for a point one cell width outside the cell, in units of `roi_threshold`. `recheck_max_polishes` (default 0) makes the recheck also optimise from that many points of other optima within 1.0 of a cell's value. With 2, the first case of the table below ended with 99 % of the cells within 0.01 of the reference where the default gives 96 %, at four times the evaluations.
-
-Limits. A projection over derived quantities costs more than one over parameters, because every cell is an optimisation over all parameters with a constraint. It cannot be combined with `grid_refinement_factor`, and it is not overlapped with other projections (`cross_projection.eager_start`). Where the gradients of two derived quantities are parallel the constraints on a step are dependent, and the run takes the unconstrained step with the merit function instead. The GAMBIT plugin does not pass derived quantities.
-
-Measured on the 4D Himmelblau function, on 51 x 51 grid points, with the maximum over each cell from a constrained optimisation as reference (two or three seeds per case):
-
-| Derived quantities | Cells inside the region of interest within 0.1 of the reference | Evaluations after the global starts |
-|---|---|---|
-| `x0 + x2`, `x1 + x3` | 99.8 to 99.9 % | 53k |
-| `x0 * x2`, `x1 * x3` | 100 % | 137k |
-| `sin(x0) + x1 * x3 / 2`, `exp(x2 / 4) - x1^2 / 10` | 99.1 to 99.5 % | 228k |
-| radius and angle of `(x0, x1)` | 99.7 to 99.9 % | 118k |
-| `x0 * x1 - x2 * x3`, `(x0^2 + x1^2 - x2^2 - x3^2) / 4` | 96.2 to 96.5 % | 203k |
-| 1D profiles over single quantities of the above | 100 % | 2k to 5k |
-
-A projection over the parameters `x0` and `x1` on the same grid takes about 10k evaluations after the global starts. In the fifth case the cells that miss end 0.1 to 0.5 short.
-
-A cell gets its optima from the global starts, from its neighbours and from the pool. Where the cells hold several optima of nearly equal height, a stretch of cells can end in a lower one that none of these sources replaces. On a toy neutrino oscillation likelihood with nine parameters, two 2D projections over predictions of the fit ended with 94 and 99 % of the cells within 0.1 of the best value known per cell, after 680k and 280k evaluations. Of four 1D profiles two reached 92 and 100 %, and two 67 and 87 %.
+Such a projection costs more than one over parameters, because every cell is a constrained optimisation over all parameters. It cannot be combined with `grid_refinement_factor`. See `examples/run_derived_projection.py`.
 
 ### User-supplied gradients
 

@@ -59,15 +59,10 @@ class LBFGSBJob(Job):
     step: if a finished neighbor has better fitness at our cell, we
     adopt its params and seed the (s, y) history from its optimizer state.
 
-    In a projection over derived quantities a cell is a box in those
-    quantities, and a cell run maximises the target inside it. The run sees
-    the target minus the anchoring penalty (``fitness_for_cell``). The
-    gradient probes also give the Jacobian of the derived quantities, and
-    each step is the minimiser of the quadratic model with the cell's faces
-    as linear constraints (``_constrained_direction``). The line search then
-    runs on a merit function that adds the distance outside the cell. A run
-    ends by asking for one more evaluation, see ``_derived_finish``. Such a
-    run does not use ``grad_func``.
+    A cell run of a projection over derived quantities sees the target minus
+    the anchoring penalty. Its gradient probes also give the Jacobian of the
+    derived quantities, and each step is constrained to the cell
+    (``_constrained_direction``), with a merit function in the line search.
     """
     def __init__(self, job_id, job_type, sampler, opt_dims, start_params,
                  grid_idx, start_params_full, seed_history=None, start_fitness=-np.inf):
@@ -87,10 +82,8 @@ class LBFGSBJob(Job):
         self.ftol_eff = max(self.lbfgsb_ftol, 4.0 * sampler.lbfgsb_noise)
 
         self.grid_idx = grid_idx
-        # Cell run of a projection over derived quantities (see the class
-        # docstring). It takes its gradient by finite differences even if
-        # there is a grad_func: the probes give the Jacobian of the derived
-        # quantities, and grad_func knows nothing of the anchoring penalty.
+        # Cell run of a projection over derived quantities. It needs the
+        # finite-difference probes for the Jacobian, so it ignores grad_func.
         self._derived = bool(sampler.derived_mode and grid_idx is not None)
         # When True we piggyback compute_gradient=True on value-evaluating tasks.
         self.has_user_grad = sampler.grad_func is not None and not self._derived
@@ -122,16 +115,13 @@ class LBFGSBJob(Job):
         self.current_objective = np.inf  # objective = -likelihood (minimize)
         self.current_gradient = None     # d objective / d z
 
-        # In a cell run of a projection over derived quantities the values
-        # above include the anchoring penalty; _current_raw is the objective
-        # without it and _current_derived the derived values at the current
-        # point, both None while not known.
+        # Derived projection: the derived values at the current point and
+        # the objective there without the anchoring penalty.
         self._current_derived = None
         self._current_raw = None
         if self._derived and start_params_full is not None:
             self._current_derived = sampler._cached_derived_full(start_params_full)
-        # Jacobian of the projection's derived quantities with respect to z
-        # at the point of the last gradient, and their values there.
+        # (Jacobian of the derived quantities in z, their values) at the last gradient.
         self._jac = None
         # Weight of the distance outside the cell in the merit function.
         self._merit_mu = None
@@ -193,15 +183,13 @@ class LBFGSBJob(Job):
         return self.sampler._construct_params(self.grid_idx, bounded)
 
     def _value(self, result):
-        """The value this run maximises for an evaluation: the target value,
-        with the anchoring penalty for a cell of derived quantities."""
+        """The value this run maximises for an evaluation."""
         if not self._derived:
             return result['target_val']
         return self.sampler.fitness_for_cell(result, self.grid_idx)
 
     def _coords(self, derived):
-        """The projection's derived quantities out of a target's derived
-        output; None if they are missing or not finite."""
+        """The projection's derived quantities in ``derived``; None if missing or not finite."""
         if derived is None:
             return None
         d = self.sampler._as_derived_array(derived)
@@ -259,8 +247,7 @@ class LBFGSBJob(Job):
                 self.y_hist.clear()
                 self._seed_curvature(best_neighbor_state['optimizer_state'])
 
-                # Neighbour's best params to test (moved into this cell in
-                # a projection over derived quantities)
+                # Neighbour's best params to test
                 neighbor_best_idx = np.argmax(best_neighbor_state['fitnesses'])
                 self.neighbor_params_to_test = self.sampler._seed_for_cell(
                     best_neighbor_idx, best_neighbor_state['profiled_params'][neighbor_best_idx],
@@ -278,8 +265,7 @@ class LBFGSBJob(Job):
 
         if self.status == 'NEEDS_INITIAL_F':
             # A cell job knows the value at its start point. Evaluate it again
-            # only to collect a user gradient there, or the derived values
-            # if they are not known.
+            # only to collect a user gradient or missing derived values there.
             if (np.isfinite(self.start_fitness) and not self.has_user_grad
                     and not (self._derived and self._coords(self._current_derived) is None)):
                 self._set_current(self.start_params_partial, self.start_fitness,
@@ -293,9 +279,8 @@ class LBFGSBJob(Job):
         return []
 
     def _set_current(self, params_partial, fitness, derived=None, raw=None):
-        """``derived`` and ``raw`` (the target value) matter to a cell run of
-        a projection over derived quantities only. Without ``raw`` it is
-        taken from ``fitness`` and the penalty at ``derived``."""
+        """``derived`` and ``raw`` (the target value) are used in a derived
+        projection only."""
         self.current_params = self._into_bounds(params_partial)
         self.current_fitness = fitness
         self.current_objective = -fitness
@@ -384,8 +369,8 @@ class LBFGSBJob(Job):
                 signs = (-1,)
             for sign in signs:
                 probes[(i, sign)] = None
-        # 'dq': derived values at the probes, 'q0' those at x, 'f_raw' the
-        # objective at x without the anchoring penalty (derived projections).
+        # Derived projections: 'dq' and 'q0' are the derived values at the
+        # probes and at x, 'f_raw' the objective at x without the penalty.
         self._grads[gid] = {'x': x, 'h': h, 'user': ug, 'probes': probes,
                             'sent': set(), 'f': None, 'hess': None,
                             'dq': {}, 'q0': None, 'f_raw': None}
@@ -428,8 +413,8 @@ class LBFGSBJob(Job):
         with its eigenvalues made positive; None if a probe was invalid."""
         hs = g['hess']
         n = self.n_opt_dims
-        # The second differences of a cell of derived quantities are taken of
-        # the target itself: the penalty has a kink at the cell's faces.
+        # Derived projection: Hessian of the target without the penalty,
+        # which has a kink at the faces of the cell.
         f0 = g['f_raw'] if self._derived else g['f']
         v = hs['vals']
         if f0 is None:
@@ -531,9 +516,8 @@ class LBFGSBJob(Job):
         return grad * self._scale
 
     def _assemble_jacobian(self, g):
-        """``(J, q0)``: the Jacobian of the projection's derived quantities
-        with respect to z, from the probes of the gradient, and their values
-        at its point. None if a derived value is missing."""
+        """``(J, q0)``: the Jacobian of the derived quantities in z from the
+        gradient probes, and their values at its point. None if one is missing."""
         q0 = self._coords(g['q0'])
         if q0 is None:
             return None
@@ -656,11 +640,9 @@ class LBFGSBJob(Job):
         return d
 
     def _inverse_hessian(self, g, z, plain=False):
-        """``(apply, scaled)``: ``apply(v)`` is the inverse Hessian of the
-        quadratic model times ``v``, with the parameters held by a bound left
-        out, as ``_bounded_newton`` and ``_two_loop`` use it for the step.
-        ``plain``: no curvature information, a multiple of the identity.
-        ``scaled`` is False if the length of ``apply(g)`` means nothing."""
+        """``(apply, scaled)``: ``apply(v)`` is the inverse Hessian of the model
+        times ``v``, as ``_bounded_newton`` and ``_two_loop`` use it. ``plain``:
+        a multiple of the identity. ``scaled`` as in ``_start_line_search``."""
         n = self.n_opt_dims
         held = (((z <= 0.0) & (g > 0.0)) | ((z >= 1.0) & (g < 0.0))) & ~self._periodic
         free = ~held
@@ -692,16 +674,11 @@ class LBFGSBJob(Job):
     def _constrained_direction(self, g, z, plain=False):
         """``(d, scaled)``: the step of a cell of derived quantities.
 
-        The faces of the cell that the free step ``-H^-1 g`` would cross, and
-        those the current point lies beyond, become linear equality
-        constraints ``J_a d = r_a`` on the step, with ``r_a`` the way to the
-        face moved ``PROJECT_MARGIN`` cell widths inward. The step is the
-        minimiser of the quadratic model subject to them,
+        The faces of the cell that the step would cross, moved
+        ``PROJECT_MARGIN`` inward, are linear constraints ``J_a d = r_a``. The
+        step minimises the quadratic model subject to them:
         ``d = d_free - H^-1 J_a^T (J_a H^-1 J_a^T)^-1 (J_a d_free - r_a)``.
-        Faces the constrained step would cross in turn are added and the
-        step is solved again. If the constraints are dependent (parallel
-        gradients of the derived quantities) the free step is returned, and
-        the merit function of the line search does what it can.
+        Returns the free step if the constraints are dependent.
         """
         J, q0 = self._jac
         apply, scaled = self._inverse_hessian(g, z, plain)
@@ -744,11 +721,9 @@ class LBFGSBJob(Job):
         return d, scaled
 
     def _merit_slope(self, g, d):
-        """``(violation, slope)``: how far the current point lies outside the
-        cell shrunk by ``PROJECT_MARGIN``, and the directional derivative
-        along ``d`` of the merit function, objective + mu * violation. A full
-        step removes the violation to first order. mu is raised first if the
-        step into the cell would otherwise cost more than it gains."""
+        """``(violation, slope)``: the distance of the current point outside
+        the cell, and the slope along ``d`` of the merit function, objective
+        + mu * violation. mu is raised if the slope would not be negative."""
         sampler = self.sampler
         viol = sampler._derived_margin_violation(self._jac[1], self.grid_idx, PROJECT_MARGIN)
         if self._merit_mu is None:
@@ -764,8 +739,7 @@ class LBFGSBJob(Job):
         x0 = self.current_params
         z0 = (x0 - self._lo) / self._scale
 
-        # Cell of derived quantities with a Jacobian: the step is constrained
-        # to the cell and judged on the merit function.
+        # Derived projection: constrained step, judged on the merit function.
         merit = None
         if self._derived and self._jac is not None:
             d, scaled = self._constrained_direction(g, z0)
@@ -839,9 +813,8 @@ class LBFGSBJob(Job):
             'x0': x0, 'z0': z0, 'f0': self.current_objective,
             'g': g, 'd': d, 'alphas': alphas, 'vals': {}, 'ugrad': {}, 'sent': set(),
             'decided': 0, 'scaled': scaled, 'probe_gid': None,
-            # Cell of derived quantities: (violation at x0, mu) of the merit
-            # function or None, and per rung the derived values, the
-            # violation and the target value.
+            # Derived projection: (violation at x0, mu) or None, and per rung
+            # the derived values, the violation and the target value.
             'merit': merit, 'derived': {}, 'viol': {}, 'raw': {},
         }
         self.status = 'NEEDS_LINE_SEARCH'
@@ -896,8 +869,7 @@ class LBFGSBJob(Job):
             dz = (x_new - ls['x0']) / self._scale
             # Armijo condition, on the displacement actually made after clipping.
             if ls['merit'] is not None:
-                # On the merit function; a step of length alpha removes that
-                # fraction of the violation.
+                # A step of length alpha removes that fraction of the violation.
                 viol, mu = ls['merit']
                 passed = (f_new + mu * ls['viol'][j] <= ls['f0'] + mu * viol + ARMIJO_C1 * (
                     float(np.dot(ls['g'], dz)) - mu * min(ls['alphas'][j], 1.0) * viol))
@@ -1020,16 +992,10 @@ class LBFGSBJob(Job):
         return []
 
     def _derived_finish(self, state, next_job_id):
-        """End of a cell run of a projection over derived quantities.
-
-        The Jacobian of the derived quantities, per parameter unit, is kept
-        with the cell: it moves the cell's point into other cells
-        (``ProfileProjector._seed_for_cell``). If the run ended outside the
-        cell, one evaluation is asked for at the end point moved back into
-        it. If it converged on a face of the cell shrunk by
-        ``PROJECT_MARGIN``, one at the point moved to ``EDGE_MARGIN`` inside
-        the true face. Returns that job as ``(job, next_job_id)``, or None.
-        """
+        """End of a cell run of a derived projection: store the Jacobian with
+        the cell, and ask for one evaluation at the end point moved back into
+        the cell, or onto the face it converged on. Returns
+        ``(job, next_job_id)`` or None."""
         sampler = self.sampler
         q = self._coords(self._current_derived)
         if self._jac is None or q is None:

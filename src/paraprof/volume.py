@@ -181,8 +181,8 @@ class ProjectionEnvelope:
             rec = res.get('refined_solution') or res.get('coarse_solution')
             if rec is None:
                 raise ValueError(f"Projection result {i} has no exported grid solution.")
-            # A grid over derived quantities bounds logL as well, but testing
-            # a point against it would take an evaluation of the target.
+            # Testing a point against a grid over derived quantities would
+            # take an evaluation.
             if rec.get('derived'):
                 continue
             records.append(rec)

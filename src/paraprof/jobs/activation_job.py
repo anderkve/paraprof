@@ -52,7 +52,7 @@ class ActivationJob(Job):
         )
 
         if self.warm_start_params is not None and n_from_neighbors > 0:
-            # Derived projection: the neighbour's point is moved into this cell first.
+            # (moved into the cell in a derived projection)
             warm = self.sampler._seed_for_cell(None, self.warm_start_params, self.grid_idx)
             samples_list.append(warm)
             for _ in range(n_from_neighbors - 1):
@@ -64,8 +64,7 @@ class ActivationJob(Job):
             n_from_random += n_from_neighbors
 
         if self.sampler.derived_mode:
-            # Pool points nearest to the cell in the derived quantities, on
-            # distinct branches, each moved into the cell.
+            # Pool points near the cell, moved into it.
             global_samples = self.sampler._branch_seeds_from_pool(self.grid_idx, n_from_global)
             if global_samples is not None:
                 global_samples = np.array([self.sampler._seed_for_cell(None, g, self.grid_idx)

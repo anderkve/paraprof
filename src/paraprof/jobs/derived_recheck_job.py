@@ -6,14 +6,9 @@ from .base import Job
 
 
 class DerivedRecheckJob(Job):
-    """Evaluate candidate points at one cell and polish the best one if it
-    beats the cell's value.
-
-    The cell of a derived projection is a slab of the parameter space that
-    can hold several optima of the target. The candidates are the points of
-    other cells and of the pool, moved into this cell (see
-    ``ProfileProjector._derived_recheck_seeds``).
-    """
+    """Evaluate candidate points at one cell (see
+    ``ProfileProjector._derived_recheck_seeds``) and optimise from the best
+    one if it beats the cell's value."""
 
     def __init__(self, job_id, sampler, grid_idx, candidate_seeds, wave_number):
         super().__init__(job_id, 'DERIVED_RECHECK', sampler)
@@ -54,11 +49,9 @@ class DerivedRecheckJob(Job):
         return []
 
     def _seeds_to_polish(self):
-        """``(seed, fitness)`` pairs to polish: the best seed if it beats the
-        cell, and up to ``recheck_max_polishes`` seeds from other optima
-        within ``RECHECK_TOLERANCE`` of the cell's value. A seed from a better
-        optimum, moved into the cell to first order, can evaluate below the
-        cell's value by the error of that move alone."""
+        """``(seed, fitness)`` pairs to optimise from: the best seed if it
+        beats the cell, and up to ``recheck_max_polishes`` seeds of other
+        optima within ``RECHECK_TOLERANCE`` of the cell's value."""
         sampler = self.sampler
         chosen = []
         if self.will_update:

@@ -1,20 +1,9 @@
 # Implementation plan: profile likelihood projections in derived-parameter planes
 
-Status: implemented in a reduced form. See "Projections over derived
-quantities" in the README and the changelog for what the code does. In short:
-the target returns `(logL, derived)`, a projection names derived quantities
-and ranges, the jobs of a cell see the penalised value while the reported
-value is the best evaluation inside the cell, the L-BFGS-B runs constrain
-their steps to the cell with the finite-difference Jacobian of the derived
-quantities, points handed between cells are moved into the receiving cell, a
-recheck stage and an activation round follow patching, and the sample file
-carries the derived values.
-
-Not done from this plan: the kappa ramp per individual, the classification of
-unattainable cells in the output, and the anchored top-up mode. Different
-from this plan: the sample rows are `[params..., logL, phase, derived...]`,
-and the derived values are kept in a cache by point instead of in the pool
-entries. The rest of this document is the original plan.
+Status: implemented in a reduced form, see "Projections over derived
+quantities" in the README and the changelog. Not done from this plan: the
+kappa ramp per individual, the classification of unattainable cells, and the
+top-up mode. The rest of this document is the original plan.
 
 ## Goal
 

@@ -86,8 +86,7 @@ def _eager_eligible(sampler, projection_config):
     """Whether a projection may overlap with others (cross_projection
     eager_start). Not with grid refinement, whose second pass keeps state
     outside the per-projection state, not without profiled parameters, and
-    not over derived quantities, where every evaluation is booked into the
-    cell of the projection being run."""
+    not over derived quantities."""
     factor = projection_config.get('grid_refinement_factor', None)
     if factor is not None and factor > 1:
         return False
@@ -662,15 +661,14 @@ class _ProjectionRun:
         self.patching_wave_test_jobs = set()       # IDs of test jobs in current wave
         self.patching_wave_lbfgsb_jobs = set()     # IDs of L-BFGS-B jobs spawned by current wave
 
-        # Recheck waves of a projection over derived quantities, as for patching
+        # Recheck waves of a derived projection, as for patching
         self.recheck_wave_number = 0
         self.recheck_updated_last_wave = None
         self.recheck_wave_baseline_fitness = {}
         self.recheck_wave_test_jobs = set()
         self.recheck_wave_lbfgsb_jobs = set()
-        # Rounds of POST_RECHECK_ACTIVATION that found cells to activate, and
-        # the grid points that existed when the last one started. Patching
-        # and the recheck then start from the cells activated since.
+        # Rounds of POST_RECHECK_ACTIVATION, and the grid points that
+        # existed when the last one started.
         self.reactivation_rounds = 0
         self.cells_before_reactivation = None
 
@@ -760,8 +758,7 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
             if sampler.patch_coarse_grid and not sampler.direct_eval_mode:
                 stages.append('PATCHING_WAVES')
 
-            # Projection over derived quantities: recheck every cell with
-            # the points of other cells (see _derived_recheck_cells).
+            # Derived projection: recheck, then activate around lifted cells.
             if sampler.derived_mode and not sampler.direct_eval_mode:
                 stages += ['DERIVED_RECHECK_WAVES', 'POST_RECHECK_ACTIVATION']
 
@@ -884,10 +881,8 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
                 and run.inflight == run.ahead_inflight)
 
     def _cells_of_this_round():
-        """Keyword argument for the wave jobs of patching and the recheck.
-        After an activation round (POST_RECHECK_ACTIVATION) their first wave
-        is restricted to the cells the round added and their neighbours.
-        Empty before any such round."""
+        """Keyword argument that restricts the first wave of patching and of
+        the recheck to the cells an activation round added. Empty before one."""
         if R.cells_before_reactivation is None:
             return {}
         return {'only': sampler.cells_activated_since(R.cells_before_reactivation)}
@@ -1116,12 +1111,9 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
             pass
 
         elif R.current_stage == 'POST_RECHECK_ACTIVATION':
-            # Patching or the recheck can lift a cell into the region of
-            # interest whose own optimisation ended below it, so that its
-            # neighbours were never activated. Activate them now and run the
-            # optimisation once more, and patching and the recheck for the
-            # cells this adds. Only projections over derived quantities have
-            # this stage.
+            # Activate the neighbours of cells that patching or the recheck
+            # lifted into the region of interest, and run the stages again
+            # for the cells this adds. Derived projections only.
             if R.reactivation_rounds < MAX_REACTIVATION_ROUNDS:
                 new_jobs, next_job_id = sampler.create_dynamic_activation_jobs(next_job_id)
             if not new_jobs:
@@ -1192,9 +1184,8 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
 
             _log_worker_error(result, sampler, logger)
             _log_user_gradient_error(result, sampler, logger)
-            # A projection over derived quantities is never overlapped
-            # with another, so the sampler holds its state when its
-            # evaluations are booked into cells here.
+            # A derived projection is never overlapped, so the sampler holds
+            # its state here.
             sampler._register_target_call(
                 result['params'], result['target_val'],
                 phase=phase_for_job_type(result['context'].get('type')),
@@ -1245,9 +1236,7 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
                         initial_tasks = new_job.start()
 
                         # Track child jobs spawned within a wave so the wave's
-                        # completion check knows to wait for them. A cell run
-                        # of a projection over derived quantities can end
-                        # with one more evaluation (DERIVED_SNAP).
+                        # completion check knows to wait for them.
                         if ((is_patch_test_job and new_job.type == 'PATCHING_LBFGSB')
                                 or (is_patch_lbfgsb_job and new_job.type == 'DERIVED_SNAP')):
                             R.patching_wave_lbfgsb_jobs.add(new_job.id)

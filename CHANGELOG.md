@@ -137,68 +137,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Projections over derived quantities.** A target may return
-  `(logL, derived)`, with `derived` an array or a `{name: value}` dict of
-  quantities it computes from the parameters, and
+  `(logL, derived)`, with `derived` an array or a `{name: value}` dict, and
   `ProfileProjector(derived_names=[...])` declares the names. A projection
   `{'derived': [names], 'ranges': [[lo, hi], ...], 'grid_points': [...]}` lays
-  the grid over those quantities, with every parameter profiled. A grid point
-  stands for the cell around it, and its value is the highest target value
-  among the evaluations whose derived values fell inside the cell.
-  - DE and L-BFGS-B at a cell see `logL - penalty_scale * roi_threshold * d^2`,
-    with `d` the distance of the derived values outside the cell in cell
-    widths.
-  - An L-BFGS-B run takes the Jacobian of the derived quantities from its
-    gradient probes. Each step is the minimiser of the quadratic model with
-    the faces of the cell that it would cross as linear constraints, and the
-    line search runs on a merit function that adds the distance outside the
-    cell. The finite-difference Hessian of such a run is that of the target
-    without the penalty. A run that converges on a face of the cell ends with
-    one evaluation just inside it, and a run that ends outside the cell with
-    one at its end point moved back in (`DerivedSnapJob`).
-  - A point handed to a cell from another one (warm start, pool point,
-    patching test, neighbour test of the polish) is first moved into the cell
-    with the Jacobian stored by the cell it comes from, by the step that is
-    shortest in units of the bound extents. The pool points in a starting
-    population are those nearest to the cell in the derived quantities.
-  - A recheck stage after patching (`DERIVED_RECHECK_WAVES`,
-    `DerivedRecheckJob`) evaluates at every cell inside the region of interest
-    the points of its neighbours, of cells two and three grid steps away and
-    of the pool, moved into the cell, and optimises from the best one if it
-    beats the cell's value by more than `1e-3`. Later waves look at the
-    neighbours of the cells the previous wave updated, for at most 10 waves. A
-    cell is a slab of the parameter space that can hold several optima, and a
-    run of cells that follow the lower one shows no jump for patching to find.
-    This stage exists for projections over derived quantities only.
-  - After the recheck, the neighbours of cells that patching or the recheck
-    lifted into the region of interest are activated, and the optimisation,
-    patching and the recheck run again for them, at most three times
-    (`POST_RECHECK_ACTIVATION`). Projections over parameters do not have this
-    stage.
-  - The early DE exit is off in such a projection. It is not combined with
-    `grid_refinement_factor` and not overlapped with other projections
-    (`cross_projection.eager_start`).
+  the grid over those quantities, with every parameter profiled. The value of
+  a grid point is the highest target value among the evaluations whose derived
+  values fell inside the cell around it.
+  - The jobs of a cell see the target minus a penalty for the distance of the
+    derived values outside the cell. An L-BFGS-B run takes the Jacobian of the
+    derived quantities from its gradient probes and constrains its steps to
+    the cell; it does not use `grad_func`. A point handed to a cell from
+    another one is first moved into it with that Jacobian.
+  - After patching, a recheck evaluates at every cell inside the region of
+    interest the points of nearby cells and of the pool, and optimises from
+    one that beats the cell. The neighbours of cells lifted into the region
+    of interest are then activated. Both stages exist for these projections
+    only.
+  - Not overlapped with other projections (`cross_projection.eager_start`),
+    and not combined with `grid_refinement_factor`.
   - The sample file gains the derived values as further columns,
-    `[params..., logL, phase, derived...]`, and a warm start from such a file
-    works. Plots label the axes with the names of the derived quantities, and
-    the exported solution holds them (`'derived'`). The volume-sampling stage
-    leaves such projections out of its prefilter.
+    `[params..., logL, phase, derived...]`.
   - Settings: `advanced_config['derived']` with `penalty_scale` (0.3) and
     `recheck_max_polishes` (0).
-  - Measured on 4D Himmelblau, 51 x 51 grid points, two or three seeds,
-    against the maximum over each cell from a constrained optimisation: over
-    `(x0 + x2, x1 + x3)` 99.8 to 99.9 % of the cells inside the region of
-    interest end within 0.1 of the reference, after 53k evaluations following
-    the global starts (a projection over `(x0, x1)` takes about 10k). Over
-    products, a nonlinear pair and polar coordinates of the parameters it is
-    99.1 to 100 % after 118k to 228k evaluations, over two indefinite
-    quadratic forms 96 % after 203k, and on 4D Rosenbrock over
-    `(x1 - x0^2, x3 - x2^2)` 100 % after 387k. 1D profiles over single
-    quantities reach every cell within 0.1 after 2k to 12k evaluations.
-  - Where the cells hold several optima of nearly equal height, a stretch of
-    cells can end in a lower one. On a toy neutrino oscillation likelihood
-    with nine parameters, two 2D projections over predictions of the fit
-    ended with 94 and 99 % of the cells within 0.1 of the best value known,
-    and of four 1D profiles two with 92 and 100 % and two with 67 and 87 %.
+  - On 4D Himmelblau over `(x0 + x2, x1 + x3)`, 51 x 51 grid points, 99.8 to
+    99.9 % of the cells inside the region of interest end within 0.1 of the
+    maximum over the cell, after 53k evaluations following the global starts.
+    A projection over `(x0, x1)` takes about 10k.
 - `run_scan` terminates the workers before it re-raises an exception of the
   master, so the MPI job no longer hangs in that case.
 - Test function `octant_6d`: a six-parameter mock of a neutrino oscillation

@@ -111,13 +111,10 @@ DEFAULT_ACTIVATION_MIX_RATIOS = {
     'random':    0.25,
 }
 
-# Projections over derived quantities: the anchoring penalty is
-# penalty_scale * roi_threshold per squared cell width outside the cell.
+# Projections over derived quantities (advanced_config['derived']).
 DEFAULT_DERIVED_PENALTY_SCALE = 0.3
-# Further seeds from other optima that the recheck polishes per cell.
 DEFAULT_DERIVED_RECHECK_MAX_POLISHES = 0
-# Entries of the cache of derived values above which it is pruned to the
-# points that can still be handed to a cell.
+# Size at which the cache of derived values is pruned.
 DERIVED_CACHE_SIZE = 200000
 
 DEFAULT_CLUSTERING_EPS_MULTIPLIER = 3.0
@@ -307,18 +304,10 @@ class ProfileProjector:
             ``(logL, derived)``, with ``derived`` an array in this order or a
             ``{name: value}`` dict. The values are written to the sample
             file, and a projection can be laid over them (see
-            ``projections``).
-
-            In such a projection a grid point stands for the cell around it,
-            and its value is the highest target value among the evaluations
-            whose derived values fell inside that cell. A cell that no
-            evaluation entered has no value. The optimisations of a cell see
-            the target minus a penalty that grows with the distance of the
-            derived values outside the cell, and the L-BFGS-B runs keep
-            their steps inside the cell with the finite-difference Jacobian
-            of the derived quantities (they do not use ``grad_func``). Not
-            combined with ``grid_refinement_factor``; such a projection does
-            not overlap with others (``cross_projection.eager_start``).
+            ``projections``). A grid point of such a projection stands for
+            the cell around it. Its value is the best evaluation whose
+            derived values fell inside the cell; a cell that no evaluation
+            entered has none.
 
         Advanced Configuration
         ----------------------
@@ -367,11 +356,10 @@ class ProfileProjector:
             }
 
         The ``derived`` sub-dict applies to projections over derived
-        quantities. ``penalty_scale`` is the penalty for a point whose
-        derived values lie one cell width outside the cell, in units of
-        ``roi_threshold``. ``recheck_max_polishes`` is the number of further
-        seeds from other optima, within 1.0 of a cell's value, that the
-        recheck stage polishes per cell.
+        quantities. ``penalty_scale`` is the penalty for a point one cell
+        width outside its cell, in units of ``roi_threshold``.
+        ``recheck_max_polishes`` is the number of further points of other
+        optima that the recheck optimises from per cell.
 
         The ``lbfgsb`` sub-dict controls the L-BFGS-B runs (global starts,
         cell optimisations, polish).
@@ -724,15 +712,13 @@ class ProfileProjector:
         self.clustering_projection_weight = config['clustering']['projection_weight']
 
         # --- Derived quantities ---
-        # Derived values of evaluated points, by point (see
-        # _register_target_call). The rest is set per projection.
+        # Derived values of evaluated points, by point.
         self._derived_cache = {}
         self._derived_cache_cap = DERIVED_CACHE_SIZE
         self.derived_mode = False
         self.derived_idx = []            # positions of the projection's quantities in derived_names
         self.derived_ranges = None
-        # {grid_idx: (target value, parameters, derived coordinates)} of the
-        # best evaluation that fell inside each cell.
+        # Best evaluation inside each cell: {grid_idx: (value, parameters, derived coordinates)}.
         self.derived_cell_best = {}
         dv = config['derived']
         if not (isinstance(dv['penalty_scale'], (int, float, np.floating))
@@ -989,8 +975,7 @@ class ProfileProjector:
             if resolved is not None:
                 projection_config['dims'] = resolved
         self.derived_cell_best = {}
-        # The early DE exit compares the parameters of neighbouring grid
-        # points, which says nothing about a cell of derived quantities.
+        # No early DE exit over derived quantities.
         self.de_allow_early_DE_exit = (False if self.derived_mode
                                        else self._cfg_allow_early_DE_exit)
 
@@ -1046,8 +1031,7 @@ class ProfileProjector:
             self.logger.info(f"  Patching on refined grid: {'Enabled' if self.patch_refined_grid else 'Disabled'}")
 
         self.profiled_dims = [d for d in range(self.dims) if d not in self.projection_dims]
-        # Dimension of the grid; the number of projection dims unless the
-        # grid is laid over derived quantities.
+        # Dimension of the grid.
         self.n_proj_dims = len(self.grid_points_per_dim)
         self.n_prof_dims = len(self.profiled_dims)
 
@@ -1136,8 +1120,7 @@ class ProfileProjector:
                     'full_params': state['full_params'].copy()
                 }
             elif self.derived_mode:
-                # The best evaluation that fell inside the cell. A cell that
-                # no evaluation entered is left out.
+                # The best evaluation inside the cell, if there is one.
                 rec = self.derived_cell_best.get(grid_idx)
                 if rec is None:
                     continue
@@ -1395,9 +1378,7 @@ class ProfileProjector:
 
     def _get_grid_indices_from_point(self, point, grid_axes=None):
         """Closest grid indices for a point's projection coords (O(1), assumes linspace axes).
-
-        In a projection over derived quantities the coordinates are the
-        point's derived values; None if they are not known."""
+        Over derived quantities: of its derived values, None if not known."""
         if grid_axes is None:
             grid_axes = self.grid_axes
 
@@ -1477,9 +1458,8 @@ class ProfileProjector:
             return None
 
     def _prune_derived_cache(self):
-        """Keep the derived values of the points that can still be handed to
-        a cell: the pool, the initial maxima, the cells' best evaluations and
-        the population of the current projection."""
+        """Keep the derived values of the pool, the initial maxima, the cells'
+        best evaluations and the current population."""
         keep = {}
 
         def _keep(vec):
@@ -1512,8 +1492,8 @@ class ProfileProjector:
         return None if d is None else d[self.derived_idx]
 
     def _derived_coords_of(self, params):
-        """As ``_cached_derived_coords``. A point that was never evaluated is
-        evaluated here, on the master, and counted like any other evaluation."""
+        """As ``_cached_derived_coords``; a point never evaluated is evaluated
+        here, on the master."""
         q = self._cached_derived_coords(params)
         if q is not None or self.target_func is None:
             return q
@@ -1579,15 +1559,13 @@ class ProfileProjector:
         return float(np.sum(np.maximum(out, 0.0) / w))
 
     def derived_penalised_value(self, value, q, grid_idx):
-        """The value a cell-anchored optimisation sees for a point with target
-        value ``value`` and derived coordinates ``q``."""
+        """``value`` minus the anchoring penalty of the derived coordinates ``q``."""
         return value - (self.derived_penalty_scale * self.roi_threshold
                         * self._derived_cell_distance(q, grid_idx))
 
     def fitness_for_cell(self, result, grid_idx):
-        """The value a cell-anchored job sees for an evaluation: the target
-        value, minus the anchoring penalty in a projection over derived
-        quantities."""
+        """The value a job of a cell sees for an evaluation: the target value,
+        minus the anchoring penalty over derived quantities."""
         v = result['target_val']
         if not self.derived_mode or grid_idx is None:
             return v
@@ -1601,8 +1579,7 @@ class ProfileProjector:
         return self.derived_penalised_value(v, q, grid_idx)
 
     def _note_derived_sample(self, params, target_val, derived):
-        """Record an evaluation as the best one inside its cell if it is, and
-        keep the global maximum current."""
+        """Book an evaluation into its cell and update the global maximum."""
         if not np.isfinite(target_val):
             return
         if target_val > self.global_max_target_val:
@@ -1620,10 +1597,7 @@ class ProfileProjector:
 
     def _box_scaled_step(self, J, r):
         """The step ``dx`` with ``J dx = r`` that is shortest in units of the
-        bound extents: ``dx = W J^T (J W J^T)^-1 r`` with ``W = diag(extent^2)``.
-        In parameter units the shortest step would move the parameter with the
-        largest entry of ``J`` most, which is the one with the narrowest
-        bounds. None if the system is singular."""
+        bound extents. None if the system is singular."""
         J = np.asarray(J, dtype=float)
         width = self.bounds[:, 1] - self.bounds[:, 0]
         width = np.where(np.isfinite(width) & (width > 0), width, 1.0)
@@ -1638,11 +1612,9 @@ class ProfileProjector:
         return delta if np.all(np.isfinite(delta)) else None
 
     def _project_into_cell(self, x_full, q, J, grid_idx, margin=PROJECT_MARGIN):
-        """``x_full`` moved so that its derived coordinates fall inside the
-        cell of ``grid_idx`` to first order, with the Jacobian ``J`` (derived
-        coordinates by parameters) at ``x_full``: the shortest step, in units
-        of the bound extents, to the nearest point of the cell shrunk by
-        ``margin``. None if ``q`` is inside already or ``J`` cannot be used."""
+        """``x_full`` moved into the cell of ``grid_idx``, shrunk by ``margin``,
+        to first order with the Jacobian ``J`` of the derived coordinates.
+        None if ``q`` is inside already or ``J`` cannot be used."""
         lo, hi = self._cell_box(grid_idx)
         w = hi - lo
         q = np.asarray(q, dtype=float)
@@ -1658,10 +1630,8 @@ class ProfileProjector:
         return self._ensure_bounds(np.asarray(x_full, dtype=float) + delta, range(self.dims))
 
     def _edge_point(self, x_full, q, J, grid_idx, margin, edge):
-        """For a point on a face of the cell shrunk by ``margin``, where a
-        constrained run converges, the point moved to first order onto the
-        face shrunk by ``edge`` instead. None if the point is on no such face
-        or ``J`` cannot be used."""
+        """A point on a face of the cell shrunk by ``margin`` moved onto the
+        face shrunk by ``edge``. None if it is on no such face."""
         lo, hi = self._cell_box(grid_idx)
         w = hi - lo
         q = np.asarray(q, dtype=float)
@@ -1687,8 +1657,8 @@ class ProfileProjector:
         return self._ensure_bounds(np.asarray(x_full, dtype=float) + delta, range(self.dims))
 
     def _stored_jacobian_near(self, idx):
-        """The Jacobian stored by the L-BFGS-B run of cell ``idx``, or else
-        that of its highest neighbour that has one; None if there is none."""
+        """The Jacobian stored for cell ``idx``, else that of its highest
+        neighbour that has one, else None."""
         if idx is None:
             return None
         st = self.population.get(idx)
@@ -1702,14 +1672,10 @@ class ProfileProjector:
         return jac
 
     def _seed_for_cell(self, src_idx, vec, grid_idx):
-        """A point of another cell as a start for cell ``grid_idx``.
-
-        In a projection over derived quantities the point is moved into the
-        cell with the Jacobian stored by the cell it comes from (``src_idx``;
-        None: the cell its derived values place it in), so that it competes
-        there on its target value and not through the anchoring penalty.
-        Returned unchanged if no Jacobian is stored, and in any other
-        projection."""
+        """A point of another cell as a start for cell ``grid_idx``. Over
+        derived quantities it is moved into the cell with the Jacobian of the
+        cell it comes from (``src_idx``, or the cell it lies in). Returned
+        unchanged without a Jacobian, and in any other projection."""
         if not self.derived_mode or src_idx == grid_idx:
             return vec
         q = self._cached_derived_coords(vec)
@@ -1726,9 +1692,8 @@ class ProfileProjector:
         return vec if x is None else x
 
     def _branch_seeds_from_pool(self, grid_idx, n):
-        """``n`` pool points near the cell in the derived quantities that are
-        distinct in the parameters, so that they belong to different optima
-        and are not copies of one."""
+        """``n`` pool points near the cell in the derived quantities that
+        differ in the parameters."""
         if n <= 0:
             return None
         cand = self._sample_proximity_from_global_pool(
@@ -3035,7 +3000,6 @@ class ProfileProjector:
                     job_id=next_job_id,
                     sampler=self,
                     grid_idx=grid_idx,
-                    # (moved into the cell in a projection over derived quantities)
                     test_profiled_params=np.array(self._seed_for_cell(
                         source_idx, self._best_profiled_params(source_idx), grid_idx)),
                     wave_number=wave_number,
@@ -3057,10 +3021,8 @@ class ProfileProjector:
         region of interest, highest first (those in ``only``, if given).
         Later waves: the neighbours of the cells the previous wave updated.
 
-        The cell of a derived projection is a slab of the parameter space
-        that can hold several optima, and a run of cells that all follow the
-        lower one is as smooth as a correct one. Patching, which looks for
-        jumps between neighbours, does not see it."""
+        A cell can hold several optima. A run of cells that follow the lower
+        one shows no jump between neighbours for patching to find."""
         if wave_number > 0:
             cells = {}
             for updated_idx in updated_points_last_wave or []:
@@ -3075,10 +3037,8 @@ class ProfileProjector:
 
     def _derived_recheck_seeds(self, grid_idx):
         """Candidate points for cell ``grid_idx``, each moved into the cell:
-        its own best point, those of its highest neighbours and of the
-        highest cells two to ``RECHECK_RING`` grid steps away, and pool
-        points near the cell in the derived quantities. Near-duplicates are
-        dropped."""
+        its own, those of its highest neighbours and of the highest cells up
+        to ``RECHECK_RING`` grid steps away, and pool points near the cell."""
         extent = self._profiled_extent()
         seeds = []
 

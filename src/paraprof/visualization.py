@@ -15,9 +15,7 @@ def _is_derived(sampler):
 
 
 def _cell_values(sampler):
-    """(grid index, best target value) of every activated grid point. In a
-    projection over derived quantities: of every activated cell that an
-    evaluation fell into, with the best value inside it."""
+    """(grid index, best target value) of every activated grid point that has a value."""
     if _is_derived(sampler):
         return [(grid_idx, sampler.derived_cell_best[grid_idx][0])
                 for grid_idx in sampler.population if grid_idx in sampler.derived_cell_best]

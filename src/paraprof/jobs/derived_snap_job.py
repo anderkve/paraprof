@@ -1,17 +1,12 @@
-"""One evaluation that a polish of a derived projection asks for when it ends."""
+"""The evaluation that ends an L-BFGS-B run of a derived projection."""
 import numpy as np
 
 from .base import Job
 
 
 class DerivedSnapJob(Job):
-    """Evaluate one point for a cell of a projection over derived quantities:
-    the end point of a polish moved back into its cell, or a point converged
-    on a face of the cell moved to just inside that face.
-
-    The sampler's in-cell record takes the value through
-    ``_register_target_call``; the population of the cell is updated here.
-    """
+    """Evaluate one point for a cell (see ``LBFGSBJob._derived_finish``) and
+    update the cell's population with it."""
 
     def __init__(self, job_id, sampler, grid_idx, full_params):
         super().__init__(job_id, 'DERIVED_SNAP', sampler)
