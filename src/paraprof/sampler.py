@@ -2964,7 +2964,20 @@ class ProfileProjector:
             return self.max_patching_waves
         return max(self.grid_shape)
 
-    def create_patching_wave_jobs(self, wave_number, updated_points_last_wave, next_job_id):
+    def cells_activated_since(self, before):
+        """The grid points activated since ``before`` (a set of grid points)
+        was taken, and their activated neighbours."""
+        cells = {}
+        for idx in self.population:
+            if idx not in before:
+                cells[idx] = None
+                for n in self._get_valid_neighbors(idx):
+                    if n in self.population:
+                        cells[n] = None
+        return set(cells)
+
+    def create_patching_wave_jobs(self, wave_number, updated_points_last_wave, next_job_id,
+                                  only=None):
         """Patching test jobs for one wave.
 
         Each job evaluates the profiled parameters of another grid point at a
@@ -2978,6 +2991,8 @@ class ProfileProjector:
         updated ones. Beyond one step only across a jump: the look-ahead is
         there to move the border between two optima faster than one grid
         point per wave.
+
+        ``only`` restricts wave 0 to the given grid points.
         """
         from .jobs.patching_test_job import PatchingTestJob
 
@@ -2991,6 +3006,8 @@ class ProfileProjector:
         if wave_number == 0:
             roi_cutoff = self.global_max_target_val - self.roi_threshold
             for idx, state in self.population.items():
+                if only is not None and idx not in only:
+                    continue
                 neighbors = [n for n in self._get_valid_neighbors(idx) if n in self.population]
                 if state['best_fitness'] < roi_cutoff:
                     inside = [n for n in neighbors
@@ -3035,10 +3052,10 @@ class ProfileProjector:
         """Gain over a cell's value above which the recheck polishes a seed."""
         return max(RECHECK_MIN_GAIN, 4.0 * self.lbfgsb_noise)
 
-    def _derived_recheck_cells(self, wave_number, updated_points_last_wave):
+    def _derived_recheck_cells(self, wave_number, updated_points_last_wave, only=None):
         """Cells a recheck wave looks at. Wave 0: every cell inside the
-        region of interest, highest first. Later waves: the neighbours of the
-        cells the previous wave updated.
+        region of interest, highest first (those in ``only``, if given).
+        Later waves: the neighbours of the cells the previous wave updated.
 
         The cell of a derived projection is a slab of the parameter space
         that can hold several optima, and a run of cells that all follow the
@@ -3053,7 +3070,7 @@ class ProfileProjector:
             return list(cells)
         roi_cutoff = self.global_max_target_val - self.roi_threshold
         return sorted((idx for idx, st in self.population.items()
-                       if st['best_fitness'] >= roi_cutoff),
+                       if st['best_fitness'] >= roi_cutoff and (only is None or idx in only)),
                       key=lambda i: -self.population[i]['best_fitness'])
 
     def _derived_recheck_seeds(self, grid_idx):
@@ -3093,12 +3110,13 @@ class ProfileProjector:
                 _add(self._seed_for_cell(None, seed, grid_idx))
         return seeds
 
-    def create_derived_recheck_jobs(self, wave_number, updated_points_last_wave, next_job_id):
+    def create_derived_recheck_jobs(self, wave_number, updated_points_last_wave, next_job_id,
+                                    only=None):
         """Recheck jobs for one wave (see ``_derived_recheck_cells``)."""
         from .jobs.derived_recheck_job import DerivedRecheckJob
 
         jobs = []
-        for grid_idx in self._derived_recheck_cells(wave_number, updated_points_last_wave):
+        for grid_idx in self._derived_recheck_cells(wave_number, updated_points_last_wave, only):
             seeds = self._derived_recheck_seeds(grid_idx)
             if len(seeds) <= 1:
                 continue          # only the cell's own point: nothing to test

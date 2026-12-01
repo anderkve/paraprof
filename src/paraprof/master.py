@@ -668,8 +668,11 @@ class _ProjectionRun:
         self.recheck_wave_baseline_fitness = {}
         self.recheck_wave_test_jobs = set()
         self.recheck_wave_lbfgsb_jobs = set()
-        # Rounds of POST_RECHECK_ACTIVATION that found cells to activate
+        # Rounds of POST_RECHECK_ACTIVATION that found cells to activate, and
+        # the grid points that existed when the last one started. Patching
+        # and the recheck then start from the cells activated since.
         self.reactivation_rounds = 0
+        self.cells_before_reactivation = None
 
         # Rolling initial optimization (basin detection): keep
         # `initial_opt_batch_size` global L-BFGS-B starts in flight until the
@@ -880,6 +883,15 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
         return (not run.active_jobs and not run.high_prio_tasks and not run.low_prio_tasks
                 and run.inflight == run.ahead_inflight)
 
+    def _cells_of_this_round():
+        """Keyword argument for the wave jobs of patching and the recheck.
+        After an activation round (POST_RECHECK_ACTIVATION) their first wave
+        is restricted to the cells the round added and their neighbours.
+        Empty before any such round."""
+        if R.cells_before_reactivation is None:
+            return {}
+        return {'only': sampler.cells_activated_since(R.cells_before_reactivation)}
+
     def _advance():
         """Create the jobs of the current stage of run ``R``. Returns True if
         the stage had nothing to do and the next one should be tried at once."""
@@ -1048,7 +1060,8 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
             new_jobs, next_job_id = sampler.create_patching_wave_jobs(
                 wave_number=R.patching_wave_number,
                 updated_points_last_wave=R.patching_updated_last_wave,
-                next_job_id=next_job_id
+                next_job_id=next_job_id,
+                **_cells_of_this_round()
             )
 
             if not new_jobs:
@@ -1083,7 +1096,8 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
             new_jobs, next_job_id = sampler.create_derived_recheck_jobs(
                 wave_number=R.recheck_wave_number,
                 updated_points_last_wave=R.recheck_updated_last_wave,
-                next_job_id=next_job_id
+                next_job_id=next_job_id,
+                **_cells_of_this_round()
             )
             if not new_jobs:
                 logger.info("--- Master: Nothing to recheck. Ending the recheck. ---")
@@ -1105,14 +1119,16 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
             # Patching or the recheck can lift a cell into the region of
             # interest whose own optimisation ended below it, so that its
             # neighbours were never activated. Activate them now and run the
-            # optimisation, patching and the recheck once more. Only
-            # projections over derived quantities have this stage.
+            # optimisation once more, and patching and the recheck for the
+            # cells this adds. Only projections over derived quantities have
+            # this stage.
             if R.reactivation_rounds < MAX_REACTIVATION_ROUNDS:
                 new_jobs, next_job_id = sampler.create_dynamic_activation_jobs(next_job_id)
             if not new_jobs:
                 R.next_stage()
                 return True
             R.reactivation_rounds += 1
+            R.cells_before_reactivation = set(sampler.population)
             again = ['DE_LOOP' if sampler.optimization_method == 'de' else 'LBFGSB_LOOP']
             if sampler.patch_coarse_grid:
                 again.append('PATCHING_WAVES')
