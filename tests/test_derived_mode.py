@@ -438,6 +438,34 @@ class TestScan:
         some = next(iter(solution['solutions'].values()))
         assert np.allclose(_target(some['full_params'])[1], some['derived'])
 
+    @pytest.mark.parametrize('method', ['de', 'lbfgsb'])
+    def test_activation_after_the_recheck(self, method):
+        """Cells that the first optimisation did not activate are activated
+        after the recheck, and optimised, patched and rechecked in turn."""
+        def hook(s):
+            # No expansion until the recheck has run once: the first
+            # optimisation stage ends with the cells around the maximum only.
+            state = {'rechecked': False}
+            activate, recheck = s.create_dynamic_activation_jobs, s.create_derived_recheck_jobs
+
+            def gated_activation(next_job_id, *args, **kwargs):
+                if not state['rechecked']:
+                    return [], next_job_id
+                return activate(next_job_id, *args, **kwargs)
+
+            def noting_recheck(*args, **kwargs):
+                state['rechecked'] = True
+                return recheck(*args, **kwargs)
+
+            s.create_dynamic_activation_jobs = gated_activation
+            s.create_derived_recheck_jobs = noting_recheck
+
+        np.random.seed(7)
+        out = run_virtual_scan(_target, BOUNDS, [dict(UV, optimization_method=method)], n_workers=4,
+                               derived_names=['u', 'v'], n_initial_optimizations=10, sampler_hook=hook)
+        n_roi, missing, low, high = _quadratic_profile_errors(out['results'][0]['coarse_solution'])
+        assert n_roi == 45 and missing == 0 and low == 0 and high == 0
+
     def test_input_space_and_derived_projections_in_one_scan(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)          # the plots are written to the working directory
         np.random.seed(3)

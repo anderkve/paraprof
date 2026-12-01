@@ -7,7 +7,7 @@ import time
 import numpy as np
 import sys
 
-from .derived_constants import RECHECK_MAX_WAVES
+from .derived_constants import RECHECK_MAX_WAVES, MAX_REACTIVATION_ROUNDS
 from .exceptions import ConfigurationError
 from .logger import setup_logger
 from .phases import phase_for_job_type
@@ -668,6 +668,8 @@ class _ProjectionRun:
         self.recheck_wave_baseline_fitness = {}
         self.recheck_wave_test_jobs = set()
         self.recheck_wave_lbfgsb_jobs = set()
+        # Rounds of POST_RECHECK_ACTIVATION that found cells to activate
+        self.reactivation_rounds = 0
 
         # Rolling initial optimization (basin detection): keep
         # `initial_opt_batch_size` global L-BFGS-B starts in flight until the
@@ -758,7 +760,7 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
             # Projection over derived quantities: recheck every cell with
             # the points of other cells (see _derived_recheck_cells).
             if sampler.derived_mode and not sampler.direct_eval_mode:
-                stages.append('DERIVED_RECHECK_WAVES')
+                stages += ['DERIVED_RECHECK_WAVES', 'POST_RECHECK_ACTIVATION']
 
             if sampler.direct_eval_mode:
                 logger.info("--- Direct Evaluation Mode: No profiled parameters ---")
@@ -1098,6 +1100,30 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
 
         elif R.current_stage == 'WAITING_FOR_DERIVED_RECHECK_WAVE':
             pass
+
+        elif R.current_stage == 'POST_RECHECK_ACTIVATION':
+            # Patching or the recheck can lift a cell into the region of
+            # interest whose own optimisation ended below it, so that its
+            # neighbours were never activated. Activate them now and run the
+            # optimisation, patching and the recheck once more. Only
+            # projections over derived quantities have this stage.
+            if R.reactivation_rounds < MAX_REACTIVATION_ROUNDS:
+                new_jobs, next_job_id = sampler.create_dynamic_activation_jobs(next_job_id)
+            if not new_jobs:
+                R.next_stage()
+                return True
+            R.reactivation_rounds += 1
+            again = ['DE_LOOP' if sampler.optimization_method == 'de' else 'LBFGSB_LOOP']
+            if sampler.patch_coarse_grid:
+                again.append('PATCHING_WAVES')
+            again += ['DERIVED_RECHECK_WAVES', 'POST_RECHECK_ACTIVATION']
+            R.stages[0:0] = again
+            R.patching_wave_number = 0
+            R.patching_updated_last_wave = None
+            R.recheck_wave_number = 0
+            R.recheck_updated_last_wave = None
+            logger.info(f"--- Master: Activation round {R.reactivation_rounds} after the recheck: "
+                        f"{len(new_jobs)} new grid points ---")
 
         elif R.current_stage == 'REFINEMENT_LBFGSB':
             # L-BFGS-B from starts interpolated from the coarse grid.

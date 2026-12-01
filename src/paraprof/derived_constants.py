@@ -4,6 +4,11 @@ The polish keeps its constrained steps PROJECT_MARGIN cell widths inside a
 cell's faces, a margin for the first-order projection. A run that converged on
 a face ends with one evaluation EDGE_MARGIN inside the true face.
 
+After the recheck, the neighbours of cells that patching or the recheck
+lifted into the region of interest are activated, and the optimisation,
+patching and the recheck run again for them, at most MAX_REACTIVATION_ROUNDS
+times.
+
 The recheck stage evaluates, at every cell of the region of interest, the
 points of other cells moved into it: of up to RECHECK_NEIGHBOUR_SEEDS
 neighbours, of up to RECHECK_RING_SEEDS cells two to RECHECK_RING grid steps
@@ -12,6 +17,8 @@ cell by more than RECHECK_MIN_GAIN is polished. The extra polishes
 (advanced_config['derived']['recheck_max_polishes']) take seeds within
 RECHECK_TOLERANCE of the cell's value.
 """
+
+MAX_REACTIVATION_ROUNDS = 3
 
 PROJECT_MARGIN = 0.005
 EDGE_MARGIN = 0.002
