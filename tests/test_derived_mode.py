@@ -441,8 +441,9 @@ class TestScan:
     def test_input_space_and_derived_projections_in_one_scan(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)          # the plots are written to the working directory
         np.random.seed(3)
-        projections = [{'dims': [0, 1], 'grid_points': [8, 8]}, dict(UV),
-                       {'derived': ['u'], 'ranges': [[-6.0, 6.0]], 'grid_points': [12]}]
+        # The two input-space projections overlap (eager_start); the derived ones run alone.
+        projections = [{'dims': [0, 1], 'grid_points': [8, 8]}, {'dims': [2, 3], 'grid_points': [8, 8]},
+                       dict(UV), {'derived': ['u'], 'ranges': [[-6.0, 6.0]], 'grid_points': [12]}]
         out = run_virtual_scan(_target, BOUNDS, projections, n_workers=4, derived_names=['u', 'v'],
                                n_initial_optimizations=10, save_plots=True,
                                samples_output_file=str(tmp_path / 'samples.csv'),
@@ -453,12 +454,12 @@ class TestScan:
         assert 'profile_plot_rank_0_derived_u_v_coarse.png' in plots
         assert 'profile_plot_rank_0_derived_u_coarse.png' in plots
         assert 'profile_plot_rank_0_dims_0_1_coarse.png' in plots
-        assert results[0]['coarse_solution']['derived'] is None
-        assert results[1]['coarse_solution']['derived'] == ['u', 'v']
-        n_roi, missing, low, high = _quadratic_profile_errors(results[1]['coarse_solution'])
+        assert [r['coarse_solution']['derived'] for r in results] == [None, None, ['u', 'v'], ['u']]
+        assert [r['coarse_solution']['projection_dims'] for r in results] == [[0, 1], [2, 3], [], []]
+        n_roi, missing, low, high = _quadratic_profile_errors(results[2]['coarse_solution'])
         assert missing == 0 and low == 0 and high == 0
         # the 1D profile over u is -u^2 / 4
-        sol = results[2]['coarse_solution']
+        sol = results[3]['coarse_solution']
         u = np.asarray(sol['grid_axes'][0])
         for (i,), cell in sol['solutions'].items():
             if -u[i] ** 2 / 4 > -4.0:
