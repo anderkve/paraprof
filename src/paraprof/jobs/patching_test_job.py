@@ -5,7 +5,7 @@ from .base import Job
 class PatchingTestJob(Job):
     """Test whether a grid point improves when using a neighbor's profiled params."""
     def __init__(self, job_id, sampler, grid_idx, test_profiled_params,
-                 wave_number):
+                 wave_number, known_fitness=None):
         super().__init__(job_id, 'PATCHING_TEST', sampler)
         self.grid_idx = grid_idx
         self.test_profiled_params = test_profiled_params
@@ -13,11 +13,15 @@ class PatchingTestJob(Job):
 
         # Store current best for comparison
         self.current_best_fitness = self.sampler.population[self.grid_idx]['best_fitness']
+        self.cell_value = sampler.derived_cell_value(grid_idx)
         # A gain below what an L-BFGS-B run takes as converged is not one:
         # two optima of equal height would otherwise be swapped back and forth.
         self.min_gain = max(sampler.lbfgsb_ftol, 4.0 * sampler.lbfgsb_noise)
         self.test_fitness = None
         self.will_update = False
+        # Set for a point that is known to beat the cell. It is evaluated
+        # once more, so that the job takes the same path as any other test.
+        self.known_fitness = known_fitness
 
     def start(self):
         """Return task to evaluate the test parameters."""
@@ -37,7 +41,10 @@ class PatchingTestJob(Job):
         self._is_finished = True
 
         # Check if we found an improvement
-        if self.test_fitness > self.current_best_fitness + self.min_gain:
+        if self.known_fitness is not None:
+            self.will_update = True
+        elif self.sampler.beats_cell(result, self.test_fitness, self.grid_idx,
+                                   self.current_best_fitness, self.cell_value, self.min_gain):
             self.will_update = True
 
         return []

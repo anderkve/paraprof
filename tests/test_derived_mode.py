@@ -201,6 +201,32 @@ class TestCellBookkeeping:
         seed = s._seed_for_cell(None, y, (9, 6))
         assert lo[0] <= _target(seed)[1][0] <= hi[0]
 
+    def test_move_along_the_quadratic_model(self):
+        s = _sampler()
+        J = np.array([[1.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 1.0]])
+        # inverse Hessian in bound-normalised coordinates: x2 and x3 are 99 times softer than x0 and x1
+        hinv = np.diag([1.0, 1.0, 99.0, 99.0])
+        dx = s._model_step(J, np.array([1.0, 0.0]), hinv)
+        assert np.allclose(J @ dx, [1.0, 0.0]) and np.allclose(dx, [0.01, 0.0, 0.99, 0.0])
+        assert s._model_step(J, np.array([1.0, 0.0]), None) is None
+        assert s._model_step(J, np.array([1.0, 0.0]), -hinv) is None          # not a minimum
+        # the point of a cell is moved with the inverse Hessian stored with that cell
+        x = np.array([0.0, 0.0, 2.0, 0.0])                            # u = 2: cell (8, 6)
+        s._register_target_call(x, _target(x)[0], derived=np.array([2.0, 0.0]))
+        s.population[(8, 6)] = _cell_state(x, -2.0, derived_jacobian=J, derived_point=x.copy(),
+                                           optimizer_state={'s': [], 'y': [], 'Hinv': hinv})
+        step = s._seed_for_cell((8, 6), x, (9, 6)) - x
+        assert abs(step[0] + step[2] - 0.505) < 1e-9 and abs(step[2] / step[0] - 99.0) < 1e-6
+        # a point far from the one the run ended on takes the shortest step
+        # in units of the bound extents, as does any point without an inverse Hessian
+        far = np.array([2.0, 0.0, 0.0, 0.0])                          # u = 2 as well
+        s._register_target_call(far, _target(far)[0], derived=np.array([2.0, 0.0]))
+        step = s._seed_for_cell((8, 6), far, (9, 6)) - far
+        assert abs(step[0] + step[2] - 0.505) < 1e-9 and abs(step[2] - step[0]) < 1e-12
+        s.population[(8, 6)]['optimizer_state'] = None
+        step = s._seed_for_cell((8, 6), x, (9, 6)) - x
+        assert abs(step[0] + step[2] - 0.505) < 1e-9 and abs(step[2] - step[0]) < 1e-12
+
     def test_margin_violation_and_edge_point(self):
         s = _sampler()
         lo, hi = s._cell_box((9, 6))               # u in [2.5, 3.5], v in [-0.5, 0.5]
@@ -401,6 +427,128 @@ class TestRecheck:
         assert len(chosen) == 1 and np.allclose(chosen[0][0], other)
         spawned, next_id = job.on_finish(5)
         assert spawned.type == 'DERIVED_RECHECK_LBFGSB' and next_id == 6
+
+
+class TestTestPoint:
+    """Whether a test point of patching or the recheck is worth a run. The
+    profile over (u, v) is -(u^2 + v^2) / 4; in the cell (9, 6), u in
+    [2.5, 3.5], it falls with u at a slope of about -1.25."""
+    CELL = (9, 6)
+
+    def _sampler(self, slope=True):
+        s = _sampler()
+        own = np.array([1.255, 0.0, 1.255, 0.0])           # u = 2.51: the optimum of the cell, at its face
+        val = _target(own)[0]
+        s._register_target_call(own, val, derived=_target(own)[1])
+        s.population[self.CELL] = _cell_state(own, val)
+        if slope:
+            s.population[self.CELL]['derived_slope'] = np.array([-1.255, 0.0])
+        return s, val
+
+    def _result(self, x, value=None, **context):
+        value = _target(x)[0] if value is None else value
+        return {'params': np.asarray(x), 'target_val': value, 'derived': _target(x)[1], 'context': context}
+
+    def test_run_stores_the_slope_of_the_profile(self):
+        s = _sampler()
+        job = _cell_job(s, self.CELL, [1.5, 0.05, 1.5, 0.05])
+        _drive(job)
+        job.on_finish(1)
+        assert np.allclose(s.population[self.CELL]['derived_slope'], [-2.505 / 2, 0.0], atol=1e-3)
+
+    def test_cell_value(self):
+        s, val = self._sampler()
+        assert s.derived_cell_value(self.CELL) == val and s.derived_cell_value((3, 3)) == -np.inf
+
+    def test_point_of_the_same_optimum_just_outside_the_cell(self):
+        s, val = self._sampler()
+        uphill = np.array([1.2, 0.0, 1.2, 0.0])            # u = 2.4: 0.1 outside, on the cell's own profile
+        res = self._result(uphill)
+        fitness = s.fitness_for_cell(res, self.CELL)
+        assert fitness > val + 0.1                         # beats the cell after the penalty
+        assert not s.beats_cell(res, fitness, self.CELL, val, val, 1e-3)
+        # without a slope, or without an evaluation inside the cell, the values are compared as they are
+        s.population[self.CELL]['derived_slope'] = None
+        assert s.beats_cell(res, fitness, self.CELL, val, val, 1e-3)
+        s.population[self.CELL]['derived_slope'] = np.array([-1.255, 0.0])
+        assert s.beats_cell(res, fitness, self.CELL, val, -np.inf, 1e-3)
+
+    def test_point_of_a_better_optimum(self):
+        s, val = self._sampler()
+        # inside the cell: compared with the best evaluation inside it
+        inside = np.array([1.5, 0.0, 1.5, 0.0])            # u = 3: in the middle of the cell
+        assert not s.beats_cell(self._result(inside), _target(inside)[0], self.CELL, val, val, 1e-3)
+        better = self._result(inside, value=val + 0.01)
+        assert s.beats_cell(better, val + 0.01, self.CELL, val, val, 1e-3)
+        # 0.1 outside on the uphill side, 0.2 above the cell's own profile there
+        uphill = np.array([1.2, 0.0, 1.2, 0.0])
+        res = self._result(uphill, value=_target(uphill)[0] + 0.2)
+        assert s.beats_cell(res, s.fitness_for_cell(res, self.CELL), self.CELL, val, val, 1e-3)
+
+    def test_projection_over_parameters(self):
+        s = ProfileProjector(target_func=_target, bounds=BOUNDS,
+                             projections=[{'dims': [0, 1], 'grid_points': [10, 10]}])
+        assert s.beats_cell({'target_val': -1.0}, -1.0, (5, 5), -1.1, -np.inf, 1e-3)
+        assert not s.beats_cell({'target_val': -1.0}, -1.0, (5, 5), -1.0005, -np.inf, 1e-3)
+
+    def test_patching_test_and_recheck_use_it(self):
+        from paraprof.jobs.patching_test_job import PatchingTestJob
+        uphill = np.array([1.2, 0.0, 1.2, 0.0])
+        for value, taken in [(None, False), (_target(uphill)[0] + 0.2, True)]:
+            s, val = self._sampler()
+            job = PatchingTestJob(0, s, self.CELL, uphill, wave_number=0)
+            job.process_result(self._result(uphill, value))
+            assert job.is_finished() and job.will_update is taken
+            s, val = self._sampler()
+            job = DerivedRecheckJob(0, s, self.CELL, [uphill], wave_number=0)
+            job.start()
+            job.process_result(self._result(uphill, value, seed_idx=0))
+            assert job.is_finished() and job.will_update is taken
+            assert (job.on_finish(1) is not None) is taken
+
+
+class TestBestEvaluationOfAnotherJob:
+    """A cell whose best evaluation was not made by a run of the cell is
+    optimised from that point in the first patching wave."""
+    CELL = (9, 6)
+
+    def _sampler(self, stray):
+        s = _sampler()
+        s.global_max_target_val = 0.0
+        own = np.array([1.255, 0.0, 1.255, 0.0])           # u = 2.51
+        s._register_target_call(own, _target(own)[0], derived=_target(own)[1])
+        s.population[self.CELL] = _cell_state(own, _target(own)[0])
+        s.population[(8, 6)] = _cell_state(np.array([1.0, 0.0, 1.0, 0.0]), -1.0)
+        s._register_target_call(stray, -1.2, derived=_target(stray)[1])
+        return s
+
+    def test_point_on_another_optimum(self):
+        stray = np.array([3.0, 0.0, -0.4, 0.0])            # u = 2.6: the same cell, far away in the parameters
+        s = self._sampler(stray)
+        value, point = s._stray_best(self.CELL, 1e-6)
+        assert value == -1.2 and point.tolist() == stray.tolist()
+        jobs, next_id = s.create_patching_wave_jobs(0, None, 0)
+        (job,) = [j for j in jobs if j.known_fitness is not None]
+        assert job.grid_idx == self.CELL and job.test_profiled_params.tolist() == stray.tolist()
+        (task,) = job.start()
+        job.process_result({'params': task['params'], 'target_val': -1.2, 'derived': _target(stray)[1],
+                            'context': task['context']})
+        assert job.will_update
+        run, _ = job.on_finish(next_id)
+        assert run.type == 'PATCHING_LBFGSB' and np.allclose(run.start_params_full, stray)
+        # once only, unless a better one turns up
+        assert s._stray_best(self.CELL, 1e-6) is None
+        assert not [j for j in s.create_patching_wave_jobs(0, None, 0)[0] if j.known_fitness is not None]
+
+    def test_point_next_to_the_cells_own(self):
+        s = self._sampler(np.array([1.26, 0.0, 1.26, 0.0]))
+        assert s._stray_best(self.CELL, 1e-6) is None
+
+    def test_projection_over_parameters(self):
+        s = ProfileProjector(target_func=_target, bounds=BOUNDS,
+                             projections=[{'dims': [0, 1], 'grid_points': [10, 10]}])
+        s.population[(5, 5)] = _cell_state(np.zeros(2), -1.0)
+        assert s._stray_best((5, 5), 1e-6) is None
 
 
 def _quadratic_profile_errors(solution):

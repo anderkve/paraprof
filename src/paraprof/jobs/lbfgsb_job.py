@@ -991,6 +991,24 @@ class LBFGSBJob(Job):
         self._grads = {}
         return []
 
+    def _profile_slope(self):
+        """Slope of the profile with respect to the derived quantities at the
+        last gradient: the multipliers ``m`` in ``grad logL = J^T m``, which
+        holds at a point that is optimal for its derived values. The run's
+        gradient is that of the penalised value, so the slope of the penalty
+        is added back. None without a gradient."""
+        sampler = self.sampler
+        Jz, q0 = self._jac
+        g = self.current_gradient
+        if g is None:
+            return None
+        m, *_ = np.linalg.lstsq(Jz.T, -g, rcond=None)
+        lo, hi = sampler._cell_box(self.grid_idx)
+        w = hi - lo
+        outside = np.maximum(q0 - hi, 0.0) - np.maximum(lo - q0, 0.0)
+        m = m + sampler.derived_penalty_scale * sampler.roi_threshold * 2.0 * outside / w ** 2
+        return m if np.all(np.isfinite(m)) else None
+
     def _derived_finish(self, state, next_job_id):
         """End of a cell run of a derived projection: store the Jacobian with
         the cell, and ask for one evaluation at the end point moved back into
@@ -1003,6 +1021,8 @@ class LBFGSBJob(Job):
         from .derived_snap_job import DerivedSnapJob
         J = self._jac[0] / self._scale[None, :]
         state['derived_jacobian'] = J
+        state['derived_point'] = np.array(self.current_params, dtype=float)
+        state['derived_slope'] = self._profile_slope()
         x_full = self._construct_full_params_for_task(self.current_params)
         point = sampler._project_into_cell(x_full, q, J, self.grid_idx, margin=PROJECT_MARGIN)
         if point is None and self.converged:

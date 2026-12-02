@@ -17,6 +17,7 @@ class DerivedRecheckJob(Job):
         self.wave_number = wave_number
 
         self.current_best_fitness = sampler.population[grid_idx]['best_fitness']
+        self.cell_value = sampler.derived_cell_value(grid_idx)
         self.min_gain = sampler.derived_recheck_min_gain()
         self.best_seed = None
         self.best_seed_fitness = -np.inf
@@ -37,15 +38,17 @@ class DerivedRecheckJob(Job):
         i = result['context']['seed_idx']
         f = self.sampler.fitness_for_cell(result, self.grid_idx)
         self.seed_fitness[i] = f
-        if np.isfinite(f) and f > self.best_seed_fitness:
+        # The best of the seeds that are worth a run (see ProfileProjector.beats_cell).
+        if (np.isfinite(f) and f > self.best_seed_fitness
+                and self.sampler.beats_cell(result, f, self.grid_idx, self.current_best_fitness,
+                                            self.cell_value, self.min_gain)):
             self.best_seed_fitness = f
             self.best_seed = self.candidate_seeds[i]
         self.pending -= 1
         if self.pending == 0:
             self.success = True
             self._is_finished = True
-            self.will_update = (self.best_seed is not None
-                                and self.best_seed_fitness - self.current_best_fitness > self.min_gain)
+            self.will_update = self.best_seed is not None
         return []
 
     def _seeds_to_polish(self):
