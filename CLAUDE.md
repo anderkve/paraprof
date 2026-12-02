@@ -18,3 +18,7 @@ When in doubt, write the way a careful colleague would in a code comment: brief,
 ## README
 
 Keep README sections short. A section on a feature says what the feature is for, shows a short code snippet, and names the limits a user needs to know. Leave out tables of test results, benchmark numbers and descriptions of the internals; those go in the changelog, the pull request or `docs/`. Match the length of the sections already there.
+
+## Pull requests
+
+Keep the PR message reasonably short and to the point. No need for several sections with headings, or stats about tests or similar. 
