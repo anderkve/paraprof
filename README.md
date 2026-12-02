@@ -191,8 +191,10 @@ Each evaluated point is one row of the sample file: `[paramsâ€¦, logL, phase]` â
 
 | Extension        | Format      | Notes                                                                 |
 |------------------|-------------|-----------------------------------------------------------------------|
-| `.csv` (default) | plain text  | Headerless, `%.10e` columns. No extra dependencies.                   |
+| `.csv` (default) | plain text  | `%.10e` columns under a `#` header line of column labels. No extra dependencies. |
 | `.h5` / `.hdf5`  | HDF5 binary | ~Half the size and faster I/O. Requires `h5py` (`pip install paraprof[hdf5]`). |
+
+The CSV header line reads `# x0, x1, logL, phase`, with `parameter_names` in place of `x0, x1` when given and the `derived_names` at the end. `read_samples` skips it, and `read_column_names(path)` returns the labels.
 
 Phase values (`paraprof.PHASE_*`, with descriptions in `paraprof.PHASE_LEGEND`):
 

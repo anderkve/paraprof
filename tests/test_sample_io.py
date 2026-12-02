@@ -147,3 +147,61 @@ def test_combine_same_format(tmp_path, fmt, ext):
 
     back = read_samples(out)
     np.testing.assert_allclose(back, np.vstack(parts), rtol=1e-9, atol=1e-12)
+
+
+# --------------------------------------------------------------------------- #
+# CSV header line
+# --------------------------------------------------------------------------- #
+def test_csv_header_line(tmp_path):
+    from paraprof.sample_io import read_column_names
+
+    path = str(tmp_path / "s.csv")
+    data = np.arange(6, dtype=float).reshape(2, 3)
+    write_samples(data, path, column_names=["a", "b", "logL"])
+    with open(path) as f:
+        assert f.readline() == "# a, b, logL\n"
+    assert read_column_names(path) == ["a", "b", "logL"]
+    np.testing.assert_allclose(read_samples(path), data)
+    np.testing.assert_allclose(np.loadtxt(path, delimiter=","), data)
+
+
+def test_csv_header_written_once_on_append(tmp_path):
+    path = str(tmp_path / "s.csv")
+    for _ in range(2):
+        with create_sample_writer(path, column_names=["a", "b"]) as w:
+            w.write_batch(np.ones((2, 2)))
+            w.write_batch(np.ones((1, 2)))
+    with open(path) as f:
+        lines = f.read().splitlines()
+    assert [ln for ln in lines if ln.startswith("#")] == ["# a, b"]
+    assert lines[0] == "# a, b"
+    assert read_samples(path).shape == (6, 2)
+
+
+def test_csv_without_names_has_no_header(tmp_path):
+    from paraprof.sample_io import read_column_names
+
+    path = str(tmp_path / "s.csv")
+    write_samples(np.ones((2, 3)), path)
+    assert read_column_names(path) is None
+    with open(path) as f:
+        assert not f.readline().startswith("#")
+
+
+def test_csv_header_bad_names(tmp_path):
+    path = str(tmp_path / "s.csv")
+    with pytest.raises(ValueError):
+        write_samples(np.ones((2, 3)), path, column_names=["a", "b"])
+    with pytest.raises(ValueError):
+        create_sample_writer(path, column_names=["a,b", "c"])
+
+
+def test_combine_carries_csv_header(tmp_path):
+    from paraprof.sample_io import read_column_names
+
+    a, b, out = (str(tmp_path / n) for n in ("a.csv", "b.csv", "out.csv"))
+    write_samples(np.ones((2, 2)), a, column_names=["x0", "logL"])
+    write_samples(np.zeros((3, 2)), b, column_names=["x0", "logL"])
+    assert combine_samples([a, b], out) == 5
+    assert read_column_names(out) == ["x0", "logL"]
+    assert read_samples(out).shape == (5, 2)

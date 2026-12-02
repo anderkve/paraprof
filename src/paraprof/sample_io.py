@@ -5,7 +5,8 @@ run's sample log adds an integer ``phase`` column (see :mod:`paraprof.phases`);
 this layer stores whatever columns it is given. The format follows the file
 extension:
 
-- ``.csv``                       -> plain text, ``%.10e`` columns
+- ``.csv``                       -> plain text, ``%.10e`` columns, with a
+  ``#`` header line of column labels when the labels are known
 - ``.h5`` / ``.hdf5`` / ``.he5``  -> HDF5 binary (needs ``h5py``)
 
 Other extensions default to CSV. Writers flush after each batch and append to
@@ -19,6 +20,7 @@ import numpy as np
 __all__ = [
     "create_sample_writer",
     "read_samples",
+    "read_column_names",
     "write_samples",
     "iter_sample_batches",
     "combine_samples",
@@ -34,6 +36,8 @@ DEFAULT_CHUNK_SIZE = 10000
 # Output precision for the text format.
 _CSV_FMT = "%.10e"
 _CSV_DELIMITER = ", "
+# First character of the header line; readers skip lines that start with it.
+_CSV_COMMENT = "#"
 
 # HDF5 dataset name holding the (n_samples, n_dims + 1) sample matrix.
 _HDF5_DATASET = "samples"
@@ -88,10 +92,15 @@ class SampleWriter:
 
 
 class CSVSampleWriter(SampleWriter):
-    """Append samples as ``%.10e`` text, re-opening the file per batch."""
+    """Append samples as ``%.10e`` text, re-opening the file per batch.
 
-    def __init__(self, path):
+    With ``column_names`` a new file starts with the header line
+    ``# name_1, name_2, ...``. A file that already has content gets no header.
+    """
+
+    def __init__(self, path, column_names=None):
         self.path = path
+        self.column_names = _check_column_names(column_names)
         self._closed = False
 
     def write_batch(self, rows):
@@ -102,7 +111,14 @@ class CSVSampleWriter(SampleWriter):
             return
         if data.ndim == 1:
             data = data.reshape(1, -1)
+        names = self.column_names
+        if names is not None and len(names) != data.shape[1]:
+            raise ValueError(
+                f"Got {len(names)} column names for rows of width {data.shape[1]}."
+            )
         with open(self.path, "a", buffering=1) as f:
+            if names is not None and f.tell() == 0:
+                f.write(_CSV_COMMENT + " " + _CSV_DELIMITER.join(names) + "\n")
             np.savetxt(f, data, fmt=_CSV_FMT, delimiter=_CSV_DELIMITER)
             f.flush()
 
@@ -113,7 +129,8 @@ class CSVSampleWriter(SampleWriter):
 class HDF5SampleWriter(SampleWriter):
     """Append samples to a resizable, chunked ``samples`` dataset (float64)."""
 
-    def __init__(self, path):
+    def __init__(self, path, column_names=None):
+        # column_names is accepted for a common signature and not stored.
         self.path = path
         self._h5py = _import_h5py()
         self._file = None
@@ -178,14 +195,33 @@ _WRITERS = {
 }
 
 
-def create_sample_writer(path, fmt=None):
-    """Return a writer for ``path``; ``fmt`` overrides extension inference."""
+def create_sample_writer(path, fmt=None, column_names=None):
+    """Return a writer for ``path``; ``fmt`` overrides extension inference.
+
+    ``column_names`` (one label per column) becomes the header line of a new
+    CSV file. The HDF5 writer ignores it.
+    """
     fmt = fmt or infer_format(path)
     try:
         writer_cls = _WRITERS[fmt]
     except KeyError:
         raise ValueError(f"Unknown sample format '{fmt}'. Supported: {sorted(_WRITERS)}.") from None
-    return writer_cls(path)
+    return writer_cls(path, column_names=column_names)
+
+
+def _check_column_names(column_names):
+    """Return the labels as a list of str, or None. Rejects labels that would
+    break the header line."""
+    if column_names is None:
+        return None
+    names = [str(n).strip() for n in column_names]
+    for n in names:
+        if not n or "," in n or "\n" in n or "\r" in n:
+            raise ValueError(
+                f"Invalid column name {n!r}: names must be non-empty and hold "
+                "no comma or line break."
+            )
+    return names
 
 
 # --------------------------------------------------------------------------- #
@@ -197,7 +233,7 @@ def _iter_csv_batches(path, chunk_size):
         rows = []
         for line in f:
             line = line.strip()
-            if not line:
+            if not line or line.startswith(_CSV_COMMENT):
                 continue
             rows.append(np.fromstring(line, sep=","))
             if len(rows) >= chunk_size:
@@ -228,6 +264,25 @@ def iter_sample_batches(path, chunk_size=DEFAULT_CHUNK_SIZE, fmt=None):
         yield from _iter_csv_batches(path, chunk_size)
 
 
+def read_column_names(path, fmt=None):
+    """Return the column labels from the header line of a CSV sample file.
+
+    Returns None for a CSV file without a header line and for HDF5 files.
+    """
+    fmt = fmt or infer_format(path)
+    if fmt != "csv":
+        return None
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            if not line.startswith(_CSV_COMMENT):
+                return None
+            return [n.strip() for n in line[len(_CSV_COMMENT):].split(",")]
+    return None
+
+
 def read_samples(path, fmt=None):
     """Read an entire sample file into a 2D ``(n_samples, n_dims + 1)`` array.
 
@@ -242,17 +297,23 @@ def read_samples(path, fmt=None):
     return result
 
 
-def write_samples(samples, path, fmt=None, overwrite=False, chunk_size=DEFAULT_CHUNK_SIZE):
+def write_samples(samples, path, fmt=None, overwrite=False, chunk_size=DEFAULT_CHUNK_SIZE,
+                  column_names=None):
     """Write a sample array to ``path`` in one call.
 
     ``samples`` has shape (n_samples, n_dims + 1); the format follows the
     extension unless ``fmt`` is given. An existing file raises FileExistsError,
-    or is replaced with ``overwrite=True``. Returns the number of samples
-    written.
+    or is replaced with ``overwrite=True``. ``column_names`` (one label per
+    column) becomes the header line of a CSV file; without it the file has no
+    header. Returns the number of samples written.
     """
     data = np.asarray(samples, dtype=float)
     if data.ndim != 2:
         raise ValueError(f"samples must be 2D (n_samples, n_dims + 1); got shape {data.shape}.")
+    if column_names is not None and len(list(column_names)) != data.shape[1]:
+        raise ValueError(
+            f"Got {len(list(column_names))} column names for samples of width {data.shape[1]}."
+        )
     if os.path.exists(path):
         if not overwrite:
             raise FileExistsError(f"'{path}' already exists; pass overwrite=True to replace it.")
@@ -260,7 +321,7 @@ def write_samples(samples, path, fmt=None, overwrite=False, chunk_size=DEFAULT_C
     out_dir = os.path.dirname(path)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
-    with create_sample_writer(path, fmt=fmt) as w:
+    with create_sample_writer(path, fmt=fmt, column_names=column_names) as w:
         for start in range(0, len(data), chunk_size):
             w.write_batch(data[start : start + chunk_size])
     return len(data)
@@ -273,7 +334,8 @@ def combine_samples(inputs, output, chunk_size=DEFAULT_CHUNK_SIZE, fmt=None):
     """Concatenate sample files into ``output``, streaming chunk by chunk.
 
     Each path's format follows its own extension, so formats can be mixed.
-    Missing inputs are skipped.
+    Missing inputs are skipped. A CSV output takes its header line from the
+    first input that has rows, and has none if that input has none.
 
     Returns the number of samples written. Raises ValueError if ``output`` is
     also an input or the inputs disagree on column count.
@@ -302,7 +364,8 @@ def combine_samples(inputs, output, chunk_size=DEFAULT_CHUNK_SIZE, fmt=None):
                     continue
                 if writer is None:
                     n_cols = batch.shape[1]
-                    writer = create_sample_writer(output, fmt=fmt)
+                    writer = create_sample_writer(
+                        output, fmt=fmt, column_names=read_column_names(path))
                 elif batch.shape[1] != n_cols:
                     raise ValueError(
                         f"Inconsistent sample width while combining: '{path}' "

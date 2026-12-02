@@ -27,6 +27,7 @@ from .nuisance_wrapper import (
 )
 from .sample_io import (
     read_samples,
+    read_column_names,
     write_samples,
     combine_samples,
     create_sample_writer,
@@ -65,6 +66,7 @@ __all__ = [
     'create_nuisance_wrapped_function',
     'register_nuisance_wrapped_test_functions',
     'read_samples',
+    'read_column_names',
     'write_samples',
     'combine_samples',
     'create_sample_writer',

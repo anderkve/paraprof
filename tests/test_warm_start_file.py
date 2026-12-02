@@ -41,3 +41,14 @@ def test_missing_warm_start_file_runs_the_global_starts(tmp_path):
     out = run_virtual_scan(_target, BOUNDS, PROJECTIONS[:1], n_workers=4,
                            warm_start_file=str(tmp_path / 'not_there.csv'))
     assert _job_types(out)['INITIAL_OPTIMIZATION'] > 0
+
+
+def test_csv_sample_file_starts_with_header_line(tmp_path):
+    path = str(tmp_path / 'samples.csv')
+    np.random.seed(3)
+    run_virtual_scan(_target, BOUNDS, PROJECTIONS, n_workers=4, samples_output_file=path)
+    with open(path) as f:
+        lines = f.read().splitlines()
+    names = [f'x{i}' for i in range(len(BOUNDS))] + ['logL', 'phase']
+    assert lines[0] == '# ' + ', '.join(names)
+    assert not any(ln.startswith('#') for ln in lines[1:])

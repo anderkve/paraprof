@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **CSV sample files have a header line.** A CSV sample file now starts with
+  `#` followed by the comma-separated column labels, e.g.
+  `# x0, x1, logL, phase`. Parameter columns take `parameter_names` when
+  given, and `derived_names` follow at the end. The volume-sampling output
+  file gets `# x0, ..., logL`. `read_samples` and the warm-start reader skip
+  the line, and files without one still read. `write_samples` and
+  `create_sample_writer` take `column_names`; `combine_samples` carries the
+  header of its first input over. New helper `read_column_names`. Appending
+  to an existing file adds no header. HDF5 files are unchanged.
 - **Activation after patching.** Patching can lift a grid point into the
   region of interest after the optimisation loop has ended, and the
   neighbours of such a grid point were never activated. They are now (new

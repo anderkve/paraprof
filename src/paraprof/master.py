@@ -606,7 +606,7 @@ def run_volume_sampling(comm, sampler, projection_results, myrank=0):
     }
 
     try:
-        write_volume_output(result, config)
+        write_volume_output(result, config, parameter_names=sampler.parameter_names)
     except (OSError, ValueError) as e:
         logger.warning(f"Volume sampling: could not write output files: {e}")
 

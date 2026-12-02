@@ -365,13 +365,15 @@ def lnl_histogram(logls, band_lo, global_max, n_bins=20):
     return {'bin_edges': edges.tolist(), 'counts': counts.tolist()}
 
 
-def write_volume_output(result, config):
+def write_volume_output(result, config, parameter_names=None):
     """Write the in-band sample file and the JSON summary.
 
     ``result`` must have ``samples`` (an ``(M, n_dims + 1)`` array of in-band
     ``[params..., logL]`` rows), ``band_lo_final``, ``global_max`` and
     ``stats``. The sample file (``config['output_file']``, format from the
-    extension, replaced if present) is skipped when there are no rows. Returns
+    extension, replaced if present) is skipped when there are no rows. A CSV
+    file gets a header line of column labels: ``parameter_names`` (default
+    ``x0``, ``x1``, ...) and ``logL``. Returns
     ``(output_path_or_None, summary_path)`` and annotates ``result``.
     """
     import json
@@ -385,7 +387,9 @@ def write_volume_output(result, config):
         if os.path.exists(output_path):
             logger.warning(
                 f"Volume sampling: replacing existing file '{output_path}'.")
-        write_samples(samples, output_path, overwrite=True)
+        n_dims = np.shape(samples)[1] - 1
+        column_names = list(parameter_names or [f"x{i}" for i in range(n_dims)]) + ["logL"]
+        write_samples(samples, output_path, overwrite=True, column_names=column_names)
         logger.info(f"Volume sampling: wrote {len(samples)} in-band samples "
                     f"to '{output_path}'.")
     else:
