@@ -23,5 +23,6 @@ class Job:
         return self._is_finished
 
     def on_finish(self, next_job_id):
-        """Called on completion. May return ``(new_job, next_job_id)`` to spawn a child."""
+        """Called on completion. May return ``(new_job, next_job_id)`` to spawn a
+        child; ``new_job`` may be a list of jobs."""
         return None

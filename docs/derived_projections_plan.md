@@ -1,8 +1,9 @@
 # Implementation plan: profile likelihood projections in derived-parameter planes
 
-Status: deferred — kept for future work. The volume-sampling feature
-(`volume_sampling_plan.md`) is being pursued first; it shares none of this
-plan's plumbing (anchors and constraints live in input space there).
+Status: implemented in a reduced form, see "Projections over derived
+quantities" in the README and the changelog. Not done from this plan: the
+kappa ramp per individual, the classification of unattainable cells, and the
+top-up mode. The rest of this document is the original plan.
 
 ## Goal
 

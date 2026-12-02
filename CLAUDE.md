@@ -14,3 +14,7 @@ The `README.md`, code comments, and docstrings here use a dry, concrete, technic
 - State caveats and limitations plainly instead of softening them with upbeat framing.
 
 When in doubt, write the way a careful colleague would in a code comment: brief, specific, and a little dry.
+
+## README
+
+Keep README sections short. A section on a feature says what the feature is for, shows a short code snippet, and names the limits a user needs to know. Leave out tables of test results, benchmark numbers and descriptions of the internals; those go in the changelog, the pull request or `docs/`. Match the length of the sections already there.

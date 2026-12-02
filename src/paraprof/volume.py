@@ -181,6 +181,10 @@ class ProjectionEnvelope:
             rec = res.get('refined_solution') or res.get('coarse_solution')
             if rec is None:
                 raise ValueError(f"Projection result {i} has no exported grid solution.")
+            # Testing a point against a grid over derived quantities would
+            # take an evaluation.
+            if rec.get('derived'):
+                continue
             records.append(rec)
         return cls(records, global_max, n_dims)
 

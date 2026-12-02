@@ -136,6 +136,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   evaluation for the whole scan. Completed sends are now dropped as it goes.
 
 ### Added
+- **Projections over derived quantities.** A target may return
+  `(logL, derived)`, with `derived` an array or a `{name: value}` dict, and
+  `ProfileProjector(derived_names=[...])` declares the names. A projection
+  `{'derived': [names], 'ranges': [[lo, hi], ...], 'grid_points': [...]}` lays
+  the grid over those quantities, with every parameter profiled. The value of
+  a grid point is the highest target value among the evaluations whose derived
+  values fell inside the cell around it.
+  - The jobs of a cell see the target minus a penalty for the distance of the
+    derived values outside the cell. An L-BFGS-B run takes the Jacobian of the
+    derived quantities from its gradient probes and constrains its steps to
+    the cell; it does not use `grad_func`. A point handed to a cell from
+    another one is first moved into it with that Jacobian.
+  - After patching, a recheck evaluates at every cell inside the region of
+    interest the points of nearby cells and of the pool, and optimises from
+    one that beats the cell. The neighbours of cells lifted into the region
+    of interest are then activated. Both stages exist for these projections
+    only.
+  - Not overlapped with other projections (`cross_projection.eager_start`),
+    and not combined with `grid_refinement_factor`.
+  - The sample file gains the derived values as further columns,
+    `[params..., logL, phase, derived...]`.
+  - Settings: `advanced_config['derived']` with `penalty_scale` (0.3) and
+    `recheck_max_polishes` (0).
+  - On 4D Himmelblau over `(x0 + x2, x1 + x3)`, 51 x 51 grid points, 99.8 to
+    99.9 % of the cells inside the region of interest end within 0.1 of the
+    maximum over the cell, after 53k evaluations following the global starts.
+    A projection over `(x0, x1)` takes about 10k.
+- `run_scan` terminates the workers before it re-raises an exception of the
+  master, so the MPI job no longer hangs in that case.
 - Test function `octant_6d`: a six-parameter mock of a neutrino oscillation
   fit in which one parameter (`s23`) has two optima, and which of them is
   higher changes across the projections that profile it.
