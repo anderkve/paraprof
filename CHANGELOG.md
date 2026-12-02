@@ -144,6 +144,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `current-to-rand/1` DE mutations.
 
 ### Fixed
+- A `warm_start_file` was not read by the first projection of a scan run
+  through `run_scan` or `run_all_projections`, which made its global starts
+  regardless. Every projection reads it now.
 - A projection over all parameters (no profiled parameters) raised
   `AttributeError` in `ActivationJob.on_finish`, for both optimisation methods.
 - `grid_points` were paired with the wrong parameters when `dims` was not given

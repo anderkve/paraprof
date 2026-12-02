@@ -331,8 +331,9 @@ def run_all_projections(comm, sampler, projections,
         if proj_idx > 0:
             sampler._reset_for_new_projection(projection_config)
 
-        # Projections after the first warm-start from the earlier ones.
-        skip_init_opt = (proj_idx > 0)
+        # Projections after the first warm-start from the earlier ones. A
+        # warm-start file is read by every projection, the first included.
+        skip_init_opt = (proj_idx > 0) or bool(sampler.warm_start_file)
 
         # eager_start: the eligible projections that follow may be started
         # while this one runs.
