@@ -7,7 +7,7 @@ import time
 import numpy as np
 import sys
 
-from .derived_constants import RECHECK_MAX_WAVES, MAX_REACTIVATION_ROUNDS
+from .derived_constants import RECHECK_MAX_WAVES
 from .exceptions import ConfigurationError
 from .logger import setup_logger
 from .phases import phase_for_job_type
@@ -32,6 +32,8 @@ AHEAD_RESERVE_FRACTION = 0.25
 # With cross_projection eager_start, the next projection starts when at least
 # this fraction of the workers is idle after a dispatch pass.
 EAGER_START_IDLE_FRACTION = 0.1
+# Largest number of activation rounds after patching (POST_PATCH_ACTIVATION).
+MAX_ACTIVATION_ROUNDS = 3
 # Seconds between progress lines of the L-BFGS-B loop. With rolling activation
 # the loop has no waves to report.
 PROGRESS_LOG_INTERVAL = 60.0
@@ -667,8 +669,8 @@ class _ProjectionRun:
         self.recheck_wave_baseline_fitness = {}
         self.recheck_wave_test_jobs = set()
         self.recheck_wave_lbfgsb_jobs = set()
-        # Rounds of POST_RECHECK_ACTIVATION, and the grid points that
-        # existed when the last one started.
+        # Rounds of POST_PATCH_ACTIVATION, and the grid points that existed
+        # when the last one started.
         self.reactivation_rounds = 0
         self.cells_before_reactivation = None
 
@@ -758,9 +760,14 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
             if sampler.patch_coarse_grid and not sampler.direct_eval_mode:
                 stages.append('PATCHING_WAVES')
 
-            # Derived projection: recheck, then activate around lifted cells.
+            # Derived projection: recheck every cell with the points of others.
             if sampler.derived_mode and not sampler.direct_eval_mode:
-                stages += ['DERIVED_RECHECK_WAVES', 'POST_RECHECK_ACTIVATION']
+                stages.append('DERIVED_RECHECK_WAVES')
+
+            # Activate the neighbours of cells that these stages lifted into
+            # the region of interest.
+            if stages[-1] in ('PATCHING_WAVES', 'DERIVED_RECHECK_WAVES'):
+                stages.append('POST_PATCH_ACTIVATION')
 
             if sampler.direct_eval_mode:
                 logger.info("--- Direct Evaluation Mode: No profiled parameters ---")
@@ -1110,11 +1117,11 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
         elif R.current_stage == 'WAITING_FOR_DERIVED_RECHECK_WAVE':
             pass
 
-        elif R.current_stage == 'POST_RECHECK_ACTIVATION':
+        elif R.current_stage == 'POST_PATCH_ACTIVATION':
             # Activate the neighbours of cells that patching or the recheck
             # lifted into the region of interest, and run the stages again
-            # for the cells this adds. Derived projections only.
-            if R.reactivation_rounds < MAX_REACTIVATION_ROUNDS:
+            # for the cells this adds.
+            if R.reactivation_rounds < MAX_ACTIVATION_ROUNDS:
                 new_jobs, next_job_id = sampler.create_dynamic_activation_jobs(next_job_id)
             if not new_jobs:
                 R.next_stage()
@@ -1124,13 +1131,15 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
             again = ['DE_LOOP' if sampler.optimization_method == 'de' else 'LBFGSB_LOOP']
             if sampler.patch_coarse_grid:
                 again.append('PATCHING_WAVES')
-            again += ['DERIVED_RECHECK_WAVES', 'POST_RECHECK_ACTIVATION']
+            if sampler.derived_mode:
+                again.append('DERIVED_RECHECK_WAVES')
+            again.append('POST_PATCH_ACTIVATION')
             R.stages[0:0] = again
             R.patching_wave_number = 0
             R.patching_updated_last_wave = None
             R.recheck_wave_number = 0
             R.recheck_updated_last_wave = None
-            logger.info(f"--- Master: Activation round {R.reactivation_rounds} after the recheck: "
+            logger.info(f"--- Master: Activation round {R.reactivation_rounds} after patching: "
                         f"{len(new_jobs)} new grid points ---")
 
         elif R.current_stage == 'REFINEMENT_LBFGSB':
