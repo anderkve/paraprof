@@ -146,13 +146,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The jobs of a cell see the target minus a penalty for the distance of the
     derived values outside the cell. An L-BFGS-B run takes the Jacobian of the
     derived quantities from its gradient probes and constrains its steps to
-    the cell; it does not use `grad_func`. A point handed to a cell from
-    another one is first moved into it with that Jacobian.
+    the cell; it does not use `grad_func`.
+  - A point handed to a cell from another one is first moved into it. Near
+    the end point of the run it comes from, the step is the one that lowers
+    the target least under that run's inverse Hessian,
+    `H^-1 J^T (J H^-1 J^T)^-1 dq`, which follows the optimum as the derived
+    values change. Elsewhere it is the shortest step in units of the bound
+    extents. On a five-parameter neutrino toy the shortest step alone cost
+    about 3 in log-likelihood per cell, and a cell that had settled on a
+    lower optimum then survived patching.
   - After patching, a recheck evaluates at every cell inside the region of
     interest the points of nearby cells and of the pool, and optimises from
     one that beats the cell. The neighbours of cells lifted into the region
     of interest are then activated. Both stages exist for these projections
     only.
+  - A test point of patching or the recheck that lies outside the cell is
+    charged the slope of the cell's profile times its distance outside, and
+    is compared with the best evaluation inside the cell. Without the charge
+    a point just outside on the uphill side beats the cell and starts a run
+    that gains nothing.
+  - A cell whose best evaluation was made by a job of another cell is
+    optimised from that point in the first patching wave.
   - Not overlapped with other projections (`cross_projection.eager_start`),
     and not combined with `grid_refinement_factor`.
   - The sample file gains the derived values as further columns,
@@ -161,7 +175,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `recheck_max_polishes` (0).
   - On 4D Himmelblau over `(x0 + x2, x1 + x3)`, 51 x 51 grid points, 99.8 to
     99.9 % of the cells inside the region of interest end within 0.1 of the
-    maximum over the cell, after 53k evaluations following the global starts.
+    maximum over the cell, after 62k evaluations following the global starts.
     A projection over `(x0, x1)` takes about 10k.
 - `run_scan` terminates the workers before it re-raises an exception of the
   master, so the MPI job no longer hangs in that case.
