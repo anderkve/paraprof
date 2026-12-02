@@ -218,8 +218,9 @@ def test_patching_repairs_a_planted_strip():
     def hook(sampler):
         make_jobs = sampler.create_patching_wave_jobs
 
-        def patch(wave_number, updated_points_last_wave, next_job_id):
-            if wave_number == 0:
+        def patch(wave_number, updated_points_last_wave, next_job_id, **kwargs):
+            # the first wave 0; an activation round starts patching again
+            if wave_number == 0 and 'strip' not in record:
                 best = max(sampler.population,
                            key=lambda c: sampler.population[c]['best_fitness'])
                 strip = [(best[0], best[1] + k) for k in (-2, -1, 0, 1, 2)]
@@ -236,7 +237,7 @@ def test_patching_repairs_a_planted_strip():
                 record['strip'] = strip
                 record['before'] = {c: st['best_fitness']
                                     for c, st in sampler.population.items()}
-            return make_jobs(wave_number, updated_points_last_wave, next_job_id)
+            return make_jobs(wave_number, updated_points_last_wave, next_job_id, **kwargs)
         sampler.create_patching_wave_jobs = patch
 
     np.random.seed(11)
@@ -252,6 +253,47 @@ def test_patching_repairs_a_planted_strip():
     # every planted grid point is back on the higher optimum, 0.8 above
     assert min(gains) > 0.7
     assert all(after[c] >= record['before'][c] - 1e-12 for c in record['before'])
+
+
+@pytest.mark.parametrize('method', ['de', 'lbfgsb'])
+def test_activation_after_patching(method):
+    """Grid points that the optimisation stage did not activate are activated
+    after patching, and optimised and patched in turn."""
+    from virtual_pool import run_virtual_scan
+
+    def target(p):
+        return -float(np.sum(np.asarray(p) ** 2))
+
+    def scan(gate):
+        def hook(sampler):
+            # No expansion until patching has run once: the optimisation
+            # stage ends with the grid points around the maximum only.
+            state = {'patched': False}
+            activate, patch = sampler.create_dynamic_activation_jobs, sampler.create_patching_wave_jobs
+
+            def gated_activation(next_job_id, *args, **kwargs):
+                if gate and not state['patched']:
+                    return [], next_job_id
+                return activate(next_job_id, *args, **kwargs)
+
+            def noting_patch(*args, **kwargs):
+                state['patched'] = True
+                return patch(*args, **kwargs)
+
+            sampler.create_dynamic_activation_jobs = gated_activation
+            sampler.create_patching_wave_jobs = noting_patch
+
+        np.random.seed(3)
+        out = run_virtual_scan(target, np.array([[-5.0, 5.0]] * 4),
+                               [{'dims': [0, 1], 'grid_points': [20, 20], 'optimization_method': method}],
+                               n_workers=4, n_initial_optimizations=10, sampler_hook=hook)
+        return out['results'][0]['coarse_solution']['solutions']
+
+    gated, free = scan(gate=True), scan(gate=False)
+    inside = [idx for idx, cell in free.items() if cell['likelihood'] > -4.0]
+    assert len(inside) > 9          # more than the grid points around the maximum
+    for idx in inside:
+        assert idx in gated and abs(gated[idx]['likelihood'] - free[idx]['likelihood']) < 1e-6
 
 
 def test_patching_moves_a_displaced_border_back():

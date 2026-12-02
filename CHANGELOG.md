@@ -8,6 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Activation after patching.** Patching can lift a grid point into the
+  region of interest after the optimisation loop has ended, and the
+  neighbours of such a grid point were never activated. They are now (new
+  stage `POST_PATCH_ACTIVATION`), and the optimisation and patching run again
+  for the grid points this adds and their neighbours, at most three times.
+  Projections over derived quantities already did this after their recheck.
+  On a five-parameter neutrino toy, a 101-point profile lacked 21 of the 66
+  grid points inside the region of interest on one seed in six with `'de'`,
+  and 5 to 21 on three seeds with `'lbfgsb'`; another profile lacked 1 to 6
+  of 28 on two and three seeds. On `octant_6d`, projection on s13 with 200
+  grid points, one of 64 was missing on most seeds. None is missing now. A
+  round cost 90 to 1500 target calls where it added grid points, and costs
+  nothing where there are none to add. No grid point ends lower. On the 2D
+  projections of Himmelblau, Rosenbrock, Levy, Rastrigin and `octant_6d` no
+  grid point inside the region of interest was missing before, and the
+  number of target calls changes by under 0.5 %.
 - **Patching looks ahead.** After its first wave, patching tests the
   parameters of an updated grid point not only at its neighbours but, across
   a jump, up to 6 grid steps away in a 1D projection, 3 in 2D and 2 beyond.
@@ -157,9 +173,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     lower optimum then survived patching.
   - After patching, a recheck evaluates at every cell inside the region of
     interest the points of nearby cells and of the pool, and optimises from
-    one that beats the cell. The neighbours of cells lifted into the region
-    of interest are then activated. Both stages exist for these projections
-    only.
+    one that beats the cell. This stage exists for these projections only.
   - A test point of patching or the recheck that lies outside the cell is
     charged the slope of the cell's profile times its distance outside, and
     is compared with the best evaluation inside the cell. Without the charge

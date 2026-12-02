@@ -21,6 +21,3 @@ RECHECK_TOLERANCE = 1.0
 # the same point, and above which they belong to different optima.
 RECHECK_SAME_SEED = 1e-3
 RECHECK_DISTINCT = 0.05
-
-# Activation rounds after the recheck (master_main).
-MAX_REACTIVATION_ROUNDS = 3
