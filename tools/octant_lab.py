@@ -123,13 +123,14 @@ def run(dims, npts, method='lbfgsb', n_workers=16, seed=1, assign=None, ref=None
                                        projections=copy.deepcopy(projections), **kwargs) as sampler:
             make_patch_jobs = sampler.create_patching_wave_jobs
 
-            def patch(wave_number, updated_points_last_wave, next_job_id):
-                if wave_number == 0:
+            def patch(wave_number, updated_points_last_wave, next_job_id, **kwargs):
+                # the first wave 0; an activation round starts patching again
+                if wave_number == 0 and 'before patching' not in rec['snaps']:
                     if assign is not None:
                         plant(sampler, ref, assign)
                     rec['snaps']['before patching'] = snapshot(sampler)
                 jobs, next_job_id = make_patch_jobs(wave_number, updated_points_last_wave,
-                                                    next_job_id)
+                                                    next_job_id, **kwargs)
                 for job in jobs:
                     # the neighbour the test vector was taken from
                     src = next((n for n in sampler._get_valid_neighbors(job.grid_idx)
