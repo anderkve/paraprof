@@ -1569,14 +1569,20 @@ class ProfileProjector:
         v = result['target_val']
         if not self.derived_mode or grid_idx is None:
             return v
+        q = self._result_coords(result)
+        if q is None:
+            return -np.inf
+        return self.derived_penalised_value(v, q, grid_idx)
+
+    def _result_coords(self, result):
+        """The derived values of an evaluation that the projection is laid
+        over; None if missing or not finite."""
         d = result.get('derived')
         d = self._as_derived_array(d) if d is not None else None
         if d is None:
-            return -np.inf
+            return None
         q = d[self.derived_idx]
-        if not np.all(np.isfinite(q)):
-            return -np.inf
-        return self.derived_penalised_value(v, q, grid_idx)
+        return q if np.all(np.isfinite(q)) else None
 
     def _note_derived_sample(self, params, target_val, derived):
         """Book an evaluation into its cell and update the global maximum."""
@@ -1595,6 +1601,36 @@ class ProfileProjector:
             self.derived_cell_best[idx] = (float(target_val), np.array(params, dtype=float),
                                            np.array(q, dtype=float))
 
+    def derived_cell_value(self, grid_idx):
+        """The highest target value evaluated inside the cell, ``-inf`` if
+        there is none or the projection is not over derived quantities."""
+        rec = self.derived_cell_best.get(grid_idx) if self.derived_mode else None
+        return -np.inf if rec is None else rec[0]
+
+    def beats_cell(self, result, fitness, grid_idx, best_fitness, cell_value, min_gain):
+        """Whether a test point of ``grid_idx`` is worth an L-BFGS-B run.
+        ``best_fitness`` and ``cell_value`` are those of the cell when the
+        test was made.
+
+        Over parameters: its value beats the cell's by ``min_gain``. Over
+        derived quantities a point just outside the cell on the uphill side
+        would pass that test without belonging to a better optimum, since the
+        penalty there is weaker than a steep profile. The point is charged
+        what it loses on the way into the cell: the slope of the cell's
+        profile (``derived_slope``) times its distance outside. It is then
+        compared with the best evaluation inside the cell."""
+        if not self.derived_mode:
+            return fitness > best_fitness + min_gain
+        slope = self.population[grid_idx].get('derived_slope')
+        q = self._result_coords(result)
+        if slope is None or q is None or not np.isfinite(cell_value):
+            return fitness > max(best_fitness, cell_value) + min_gain
+        lo, hi = self._cell_box(grid_idx)
+        w = hi - lo
+        nearest = np.clip(q, lo + PROJECT_MARGIN * w, hi - PROJECT_MARGIN * w)
+        loss = float(np.sum(np.maximum(slope * (q - nearest), 0.0)))
+        return fitness - loss > cell_value + min_gain
+
     def _box_scaled_step(self, J, r):
         """The step ``dx`` with ``J dx = r`` that is shortest in units of the
         bound extents. None if the system is singular."""
@@ -1611,9 +1647,32 @@ class ProfileProjector:
             return None
         return delta if np.all(np.isfinite(delta)) else None
 
-    def _project_into_cell(self, x_full, q, J, grid_idx, margin=PROJECT_MARGIN):
+    def _model_step(self, J, r, hinv):
+        """The step ``dx`` with ``J dx = r`` that lowers the target least under
+        a quadratic model with inverse Hessian ``hinv`` (bound-normalised
+        coordinates): ``H^-1 J^T (J H^-1 J^T)^-1 r``. From a point that is
+        optimal for its derived values it follows the optimum as those values
+        change. None if the model cannot be used."""
+        J = np.asarray(J, dtype=float)
+        width = self.bounds[:, 1] - self.bounds[:, 0]
+        if hinv is None or np.shape(hinv) != (self.dims, self.dims) or not np.all(np.isfinite(width)):
+            return None
+        JW = J * width[None, :]
+        A = hinv @ JW.T
+        M = JW @ A
+        if not np.all(np.isfinite(M)):
+            return None
+        M = 0.5 * (M + M.T)
+        eig = np.linalg.eigvalsh(M)
+        if eig[0] <= 1e-12 * max(eig[-1], 1e-300):
+            return None
+        delta = (A @ np.linalg.solve(M, np.asarray(r, dtype=float))) * width
+        return delta if np.all(np.isfinite(delta)) else None
+
+    def _project_into_cell(self, x_full, q, J, grid_idx, margin=PROJECT_MARGIN, hinv=None):
         """``x_full`` moved into the cell of ``grid_idx``, shrunk by ``margin``,
         to first order with the Jacobian ``J`` of the derived coordinates.
+        With ``hinv`` the step follows the quadratic model (``_model_step``).
         None if ``q`` is inside already or ``J`` cannot be used."""
         lo, hi = self._cell_box(grid_idx)
         w = hi - lo
@@ -1624,7 +1683,9 @@ class ProfileProjector:
         J = np.asarray(J, dtype=float)
         if J.shape != (len(q), len(x_full)) or not np.all(np.isfinite(J)):
             return None
-        delta = self._box_scaled_step(J, t - q)
+        delta = self._model_step(J, t - q, hinv)
+        if delta is None:
+            delta = self._box_scaled_step(J, t - q)
         if delta is None:
             return None
         return self._ensure_bounds(np.asarray(x_full, dtype=float) + delta, range(self.dims))
@@ -1688,7 +1749,17 @@ class ProfileProjector:
         jac = self._stored_jacobian_near(src_idx)
         if jac is None:
             return vec
-        x = self._project_into_cell(vec, q, jac, grid_idx, margin=PROJECT_MARGIN)
+        # The inverse Hessian of the source cell's run is used for a point
+        # near the one that run ended on.
+        st = self.population.get(src_idx)
+        hinv = None
+        if (st is not None and st.get('derived_jacobian') is not None and st.get('optimizer_state')
+                and st.get('derived_point') is not None):
+            apart = np.linalg.norm(self._param_delta(np.asarray(vec, dtype=float), st['derived_point'],
+                                                     self.profiled_dims) / self._profiled_extent())
+            if apart <= RECHECK_DISTINCT:
+                hinv = st['optimizer_state'].get('Hinv')
+        x = self._project_into_cell(vec, q, jac, grid_idx, margin=PROJECT_MARGIN, hinv=hinv)
         return vec if x is None else x
 
     def _branch_seeds_from_pool(self, grid_idx, n):
@@ -2835,6 +2906,27 @@ class ProfileProjector:
         state = self.population[grid_idx]
         return state['profiled_params'][int(np.argmax(state['fitnesses']))]
 
+    def _stray_best(self, grid_idx, min_gain):
+        """Derived projection: ``(value, point)`` of the best evaluation
+        inside the cell if it is not the point the cell's own jobs ended on
+        and no run has started from it. None otherwise.
+
+        Every evaluation is booked into the cell it falls in, so a cell's
+        value can come from a job of another cell. Nothing has then been
+        optimised from that point, and the neighbours are handed the point
+        the cell's own jobs ended on."""
+        if not self.derived_mode:
+            return None
+        rec = self.derived_cell_best.get(grid_idx)
+        state = self.population[grid_idx]
+        if rec is None or rec[0] <= state.get('stray_best_tried', -np.inf) + min_gain:
+            return None
+        own = state['profiled_params'][int(np.argmax(state['fitnesses']))]
+        point = rec[1][self.profiled_dims]
+        apart = np.linalg.norm(self._param_delta(point, own, self.profiled_dims)
+                               / self._profiled_extent())
+        return (rec[0], point) if apart > RECHECK_DISTINCT else None
+
     def _profiled_extent(self):
         """Per-profiled-dim bounds extent (positive, floored to 1.0)."""
         ext = self.bounds[self.profiled_dims, 1] - self.bounds[self.profiled_dims, 0]
@@ -2994,6 +3086,19 @@ class ProfileProjector:
                             tests.setdefault(idx, {}).setdefault(updated_idx, steps)
 
         jobs = []
+        if wave_number == 0 and self.derived_mode:
+            # A cell whose value another job found is optimised from that point.
+            min_gain = max(self.lbfgsb_ftol, 4.0 * self.lbfgsb_noise)
+            roi_cutoff = self.global_max_target_val - self.roi_threshold
+            for grid_idx in self.population:
+                if only is not None and grid_idx not in only:
+                    continue
+                stray = self._stray_best(grid_idx, min_gain)
+                if stray is not None and stray[0] >= roi_cutoff:
+                    self.population[grid_idx]['stray_best_tried'] = stray[0]
+                    jobs.append(PatchingTestJob(next_job_id, self, grid_idx, np.array(stray[1]),
+                                                wave_number, known_fitness=stray[0]))
+                    next_job_id += 1
         for grid_idx, within in tests.items():
             for source_idx in self._patching_sources(grid_idx, thresholds, within):
                 jobs.append(PatchingTestJob(
