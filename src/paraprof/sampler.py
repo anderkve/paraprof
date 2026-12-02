@@ -254,7 +254,10 @@ class ProfileProjector:
             produced the point (see :mod:`paraprof.phases`). With
             ``derived_names`` the derived values follow as further columns
             (NaN where an evaluation returned none). ``.h5``/``.hdf5``
-            writes HDF5 (needs ``h5py``); anything else writes CSV.
+            writes HDF5 (needs ``h5py``); anything else writes CSV. A CSV
+            file starts with a header line, ``#`` followed by the
+            comma-separated column labels (``parameter_names``, or ``x0``,
+            ``x1``, ... without them).
         warm_start_file : str, optional
             Sample file from a previous run (default: None). When set and
             warm start is allowed for the projection, ``initial_maxima`` are
@@ -743,7 +746,8 @@ class ProfileProjector:
             samples_dir = os.path.dirname(self.samples_output_file)
             if samples_dir:
                 os.makedirs(samples_dir, exist_ok=True)
-            self._sample_writer = create_sample_writer(self.samples_output_file)
+            self._sample_writer = create_sample_writer(
+                self.samples_output_file, column_names=self._sample_column_names())
             self._file_closed = False
         else:
             self._sample_writer = None
@@ -1333,6 +1337,15 @@ class ProfileProjector:
         except Exception as e:
             # print: the logger may already be gone.
             print(f"Warning: Error closing sample file: {e}")
+
+
+    def _sample_column_names(self):
+        """Column labels of the sample file, for the header line of a CSV file."""
+        names = list(self.parameter_names or [f"x{i}" for i in range(self.dims)])
+        names += ["logL", "phase"]
+        if self.derived_names:
+            names += self.derived_names
+        return names
 
 
     def _flush_samples_buffer(self):
