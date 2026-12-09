@@ -147,7 +147,7 @@ sampler = ProfileProjector(
 
 ### Projections over derived quantities
 
-A projection can be laid over quantities that the target computes from the parameters, such as masses or cross sections, instead of over parameters. The target then returns these values with the log-likelihood. The projection names them and gives the range each grid axis covers:
+A projection can be laid over quantities that the target computes from the parameters, instead of over the input parameters. The target then returns these values with the log-likelihood. The projection names them and gives the range each grid axis covers:
 
 ```python
 def target(p):
