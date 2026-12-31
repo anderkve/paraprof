@@ -203,7 +203,7 @@ sampler = ProfileProjector(target_func=target, emulator=MyEmulator(), ...)
 
 ParaProf passes the evaluations to `learn` as they come in and uses predictions in two places. An evaluation whose only use is a comparison (a DE trial against its parent, a patching test, an activation point against the warm start) is skipped when the prediction is `emulator.sigmas` standard deviations below the value to beat. In the L-BFGS-B runs, predicted gradient components replace finite differences where their uncertainty allows; the others are measured and passed to `learn_gradient`. The values at the grid points are always true evaluations.
 
-ParaProf relies on `sigma`: return `inf` where the emulator knows nothing, and expect lost accuracy from an emulator that is sure and wrong. The emulator runs in the master, which does nothing else meanwhile, so it pays off only when an evaluation takes much longer than a call to the emulator. It is not used in the cell jobs of a projection over derived quantities, and its gradients are not used together with `grad_func`.
+ParaProf relies on `sigma`: return `inf` where the emulator knows nothing, and expect lost accuracy from an emulator that is sure and wrong. The emulator runs in the master, which does nothing else meanwhile, so it pays off only when an evaluation takes much longer than a call to the emulator. It is not used in the cell jobs of a projection over derived quantities, and its gradients are not used together with `grad_func`. On a target with numerical noise the emulator's gradients are used less, and hardly at all once the noise exceeds the function tolerance.
 
 `examples/streamgp_emulator.py` has an emulator built on StreamGP, and `examples/run_with_emulator.py` runs a scan with it.
 

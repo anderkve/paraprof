@@ -164,6 +164,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   evaluation for the whole scan. Completed sends are now dropped as it goes.
 
 ### Added
+- **Emulators.** `ProfileProjector(emulator=...)` takes an object that learns
+  the target during the scan: `learn(x, value)` and
+  `predict(x) -> (mean, sigma)`, and optionally
+  `learn_gradient(x, dims, gradient, sigma)` and
+  `predict_gradient(x, dims) -> (mean, sigma)`. It lives in the master, which
+  passes it every evaluation that returns except the finite-difference
+  probes. The settings are in `advanced_config['emulator']`.
+  - An evaluation whose only use is a comparison is not made if the
+    prediction is `sigmas` (3) standard deviations below the value to beat: a
+    DE trial against the member it was made from, a patching test, the
+    neighbour test of an L-BFGS-B polish. The job gets `-inf`. Activation
+    points predicted that far below the warm start are not evaluated.
+  - In an L-BFGS-B run, predicted gradient components replace finite
+    differences while the gain their uncertainty could hide, `s^T |H| s / 2`
+    with `s` `gradient_sigmas` (2) standard deviations and `H` the run's
+    inverse Hessian, is below the function tolerance or a quarter of the gain
+    the step promises. Otherwise the component that hides most is measured,
+    and so on. Measured components go to `learn_gradient`. A run does not
+    end on the emulator's word alone: a global start ends on a measured
+    gradient, and a cell run ends on predicted components only if the
+    expected gain is below the tolerance with the uncertainty added. After
+    two failed trial steps along a gradient with predicted components the
+    gradient is measured, and the curvature pair of the last step is made
+    again from it.
+
+  The sample file, the solution pool and the grid values hold true
+  evaluations only, and an emulator that returns `sigma = inf` leaves a scan
+  unchanged. `examples/streamgp_emulator.py` is an emulator made of StreamGP
+  learners (pygptreeo repository), one for the target and one per parameter
+  for its derivative. With it, on virtual workers, a 2D projection took 34 to
+  55 % of the target calls of the same scan without an emulator on targets
+  with 4, 6 and 10 parameters, and scans of three to five projections 36 to
+  50 % (`lbfgsb.cell_ftol = 1e-4`, 3 seeds). At the default tolerance three
+  scans took 41 to 45 %. The share of grid points more than 1e-3 below a
+  polished reference did not change beyond the scatter between seeds: on a
+  10-parameter fit 0.7 % against 1.1 % with `'de'`, 0.1 % against none with
+  `'lbfgsb'` and 3.2 % against 2.9 % with five projections, and on Rosenbrock
+  6 against 3 of 840 grid points over 20 seeds. At the default tolerance a
+  cell run can still end on predicted components: the grid points of the
+  10-parameter fit with `'lbfgsb'` were then within 5e-6 for 99 % and 2e-4 at
+  worst, against 1e-9 and 8e-7 without the emulator. The emulator took 5 to
+  10 ms of master time per target call. With numerical noise of rms 1e-5 in
+  the target, 63 to 73 % of the gradient components were still predicted. At
+  1e-3 it was 13 to 18 %, and the scans took 68 % (`octant_6d`) and 102 %
+  (the 10-parameter fit, where the global starts dominate) of the target
+  calls. Not used in the cell jobs of a projection over derived quantities.
+  The GAMBIT plugin has no option for it.
 - **A function tolerance for the L-BFGS-B runs at grid points.**
   `advanced_config['lbfgsb']['cell_ftol']` replaces `lbfgsb.ftol` in the runs
   at grid points: the polish after DE, the `'lbfgsb'` loop, and the runs

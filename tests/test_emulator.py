@@ -69,15 +69,16 @@ class WrongSign(Silent):
         return -bowl_gradient(x)[list(dims)], np.zeros(len(dims))
 
 
-def scan(emulator=None, method='lbfgsb', **emulator_settings):
+def scan(emulator=None, method='lbfgsb', projections=None, target=bowl, emulator_settings=None, **kwargs):
     np.random.seed(3)
     held = []
+    if projections is None:
+        projections = [{'dims': [0, 1], 'grid_points': [12, 12], 'optimization_method': method}]
     out = run_virtual_scan(
-        bowl, [(0.0, 1.0)] * 4,
-        [{'dims': [0, 1], 'grid_points': [12, 12], 'optimization_method': method}],
+        target, [(0.0, 1.0)] * 4, projections,
         3, jitter=0.05, seed=3, roi_threshold=4.0, n_initial_optimizations=6,
         max_patching_waves=2, lbfgsb_max_iter=20, emulator=emulator,
-        advanced_config={'emulator': emulator_settings}, sampler_hook=held.append)
+        advanced_config={'emulator': emulator_settings or {}}, sampler_hook=held.append, **kwargs)
     out['emulation'] = held[0].emulation
     return out
 
@@ -87,8 +88,15 @@ def cells(out):
 
 
 def largest_difference(a, b):
-    assert cells(a).keys() == cells(b).keys()
-    return max(abs(cells(a)[c]['likelihood'] - cells(b)[c]['likelihood']) for c in cells(a))
+    """Over all projections and grids of two scans."""
+    largest = 0.0
+    for ra, rb in zip(a['results'], b['results']):
+        for grid in ('coarse_solution', 'refined_solution'):
+            if ra.get(grid):
+                sa, sb = ra[grid]['solutions'], rb[grid]['solutions']
+                assert sa.keys() == sb.keys()
+                largest = max([largest] + [abs(sa[c]['likelihood'] - sb[c]['likelihood']) for c in sa])
+    return largest
 
 
 @pytest.fixture(scope='module', params=['lbfgsb', 'de'])
@@ -130,9 +138,45 @@ def test_values_alone_settle_comparisons(plain):
 
 
 def test_gradients_can_be_switched_off():
-    out = scan(Exact(), gradients=False)
+    out = scan(Exact(), emulator_settings={'gradients': False})
     assert out['emulation'].comparisons_settled > 0
     assert out['emulation'].gradient_components_predicted == 0
+
+
+def test_user_gradient_comes_first():
+    base = scan(grad_func=bowl_gradient)
+    out = scan(Exact(), grad_func=bowl_gradient)
+    assert out['evaluations'] < base['evaluations']
+    assert largest_difference(out, base) < 1e-6
+    assert out['emulation'].gradient_components_predicted == 0
+
+
+def test_projection_over_a_derived_quantity():
+    def target(x):
+        return bowl(x), np.array([x[2] + x[3]])
+
+    settings = dict(projections=[{'derived': ['s'], 'ranges': [[0.5, 1.3]], 'grid_points': [10]}],
+                    target=target, derived_names=['s'])
+    base = scan(**settings)
+    silent = scan(Silent(), **settings)
+    assert silent['evaluations'] == base['evaluations']
+    assert largest_difference(silent, base) == 0.0
+    # the cell jobs do not use the emulator, the global starts do
+    out = scan(Exact(), **settings)
+    assert out['emulation'].comparisons_settled == 0
+    assert out['emulation'].gradient_components_predicted > 0
+    assert cells(out).keys() == cells(base).keys()
+
+
+def test_several_projections_and_a_refined_grid():
+    projections = [{'dims': [0], 'grid_points': [20]},
+                   {'dims': [2, 3], 'grid_points': [8, 8]},
+                   {'dims': [0, 1], 'grid_points': [8, 8], 'grid_refinement_factor': 2,
+                    'patch_refined_grid': True}]
+    base = scan(projections=projections)
+    out = scan(Exact(), projections=projections)
+    assert out['evaluations'] < 0.7 * base['evaluations']
+    assert largest_difference(out, base) < 1e-6
 
 
 def test_a_wrong_gradient_costs_evaluations_not_accuracy(plain):
