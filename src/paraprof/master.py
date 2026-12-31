@@ -725,6 +725,9 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
     # --- Master state ---
     free_workers = list(range(1, n_workers + 1))
     pending_sends = []  # Track non-blocking send requests
+    # Results of tasks that the master answered itself (see the dispatch).
+    emulation = sampler.emulation
+    answered = collections.deque()
 
     def _build_stages():
         """Workflow stages of the projection the sampler is set up for."""
@@ -1181,11 +1184,15 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
                     break
 
         # --- 2. Check for and process ALL available results ---
-        while comm.Iprobe(source=MPI.ANY_SOURCE):
-            # A message is waiting, so this receive returns at once
-            result = comm.recv(source=MPI.ANY_SOURCE)
-            worker_rank = result['context']['worker_rank']
-            free_workers.append(worker_rank)
+        while answered or comm.Iprobe(source=MPI.ANY_SOURCE):
+            if answered:
+                result = answered.popleft()
+            else:
+                # A message is waiting, so this receive returns at once
+                result = comm.recv(source=MPI.ANY_SOURCE)
+                free_workers.append(result['context']['worker_rank'])
+                if emulation is not None:
+                    emulation.learn(result)
             tasks_completed += 1
             R = run_by_index[result['context']['proj']]
             R.inflight -= 1
@@ -1196,10 +1203,11 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
             _log_user_gradient_error(result, sampler, logger)
             # A derived projection is never overlapped, so the sampler holds
             # its state here.
-            sampler._register_target_call(
-                result['params'], result['target_val'],
-                phase=phase_for_job_type(result['context'].get('type')),
-                derived=result.get('derived'))
+            if not result['context'].get('answered'):
+                sampler._register_target_call(
+                    result['params'], result['target_val'],
+                    phase=phase_for_job_type(result['context'].get('type')),
+                    derived=result.get('derived'))
 
             job_id = result['context'].get('job_id', -1)
             if job_id not in R.active_jobs:
@@ -1442,12 +1450,22 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
                 break
             task['context']['proj'] = owner.index
             owner.inflight += 1
-            worker_rank = free_workers.pop(0)
+            tasks_sent += 1
+
+            # A task that needs no evaluation, and one whose comparison the
+            # emulator settles, gets -inf here: nothing beats with that. The
+            # result is processed like one from a worker.
+            if task['context'].get('local') or (emulation is not None and emulation.settles(task)):
+                task['context']['answered'] = True
+                answered.append({'target_val': -np.inf, 'params': task['params'],
+                                 'context': task['context'], 'error': None, 'derived': None,
+                                 'user_gradient': None, 'user_gradient_error': None})
+                continue
 
             # Use non-blocking send to overlap communication
+            worker_rank = free_workers.pop(0)
             req = comm.isend(task, dest=worker_rank)
             pending_sends.append(req)
-            tasks_sent += 1
 
         # Workers left without anything to do after this pass. For each run,
         # the workers that it and the runs before it left over: idle, busy
@@ -1525,6 +1543,14 @@ def master_main(comm, sampler, skip_init_opt_on_warm_start=True,
                 f"  User Gradient Errors: {sampler.user_gradient_errors} "
                 f"(fell back to finite differences for these)"
             )
+    if emulation is not None:
+        logger.info(
+            f"  Emulator: {emulation.comparisons_settled} comparisons settled, "
+            f"{emulation.activations_skipped} activation points skipped, "
+            f"{emulation.gradient_components_predicted} gradient components predicted "
+            f"({emulation.gradient_components_measured} measured), "
+            f"{emulation.seconds:.1f} s in the emulator"
+        )
     if speculative_sent:
         logger.info(f"  Evaluations sent ahead of time on idle workers: {speculative_sent}")
     logger.info(f"  Final Global Max logL: {sampler.global_max_target_val:.6e}")

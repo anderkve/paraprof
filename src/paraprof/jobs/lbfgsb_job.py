@@ -4,6 +4,7 @@ import collections
 import numpy as np
 
 from ..derived_constants import PROJECT_MARGIN, EDGE_MARGIN
+from ..emulation import trusted_components
 from .base import Job
 
 ARMIJO_C1 = 1e-4
@@ -35,6 +36,10 @@ HESSIAN_MAX_REFRESH = 3
 HESSIAN_EIG_FLOOR = 1e-4
 
 GRID_JOB_TYPES = ('LBFGSB', 'LBFGSB_LOOP', 'PATCHING_LBFGSB', 'DERIVED_RECHECK_LBFGSB')
+
+# Trial steps along a gradient with predicted components before the gradient
+# is measured.
+MAX_RUNGS_PREDICTED = 2
 
 
 class LBFGSBJob(Job):
@@ -90,6 +95,16 @@ class LBFGSBJob(Job):
         self._derived = bool(sampler.derived_mode and grid_idx is not None)
         # When True we piggyback compute_gradient=True on value-evaluating tasks.
         self.has_user_grad = sampler.grad_func is not None and not self._derived
+        # An emulator (emulation.py) learns the gradients this run measures
+        # and may predict components of a gradient in place of probes.
+        emulation = sampler.emulation
+        self._emulation = (emulation if emulation is not None and emulation.gradients
+                           and not self._derived and not self.has_user_grad else None)
+        self._g_predicted = False    # the current gradient has predicted components
+        self._measure_all = False    # the next gradient is measured in full
+        # (s, g_old, pair kept) of the step to the current point, if its
+        # curvature pair came from a gradient with predicted components.
+        self._predicted_pair = None
         self.opt_dims = opt_dims
         self.n_opt_dims = len(opt_dims)
 
@@ -217,6 +232,17 @@ class LBFGSBJob(Job):
 
     def start(self):
         """Return the first task(s) for this job."""
+        tasks = self._start()
+        if not tasks and self._is_finished and self.n_opt_dims > 0:
+            # A predicted gradient ended the run at its start point. The
+            # master finalises a job when a result of it arrives, so one task
+            # goes out that the master answers itself.
+            self._is_finished = False
+            return [{'params': self.start_params_full,
+                     'context': self._ctx('LBFGS_LOCAL', local=True)}]
+        return tasks
+
+    def _start(self):
         if self.n_opt_dims == 0:
             self.sampler.logger.warning(
                 f"LBFGSBJob {self.id} ({self.type}) created with zero opt_dims; "
@@ -259,9 +285,11 @@ class LBFGSBJob(Job):
                 # Evaluate the neighbour's best params at this cell.
                 full_params_test = self.sampler._construct_params(self.grid_idx, self.neighbor_params_to_test)
 
-                return [{'params': full_params_test,
-                         'context': self._ctx('LBFGS_NEIGHBOR_TEST',
-                                              compute_gradient=self.has_user_grad)}]
+                context = self._ctx('LBFGS_NEIGHBOR_TEST', compute_gradient=self.has_user_grad)
+                if not self._derived and not self.has_user_grad:
+                    # the value only counts if it beats the cell's own start
+                    context['beat'] = float(self.start_fitness)
+                return [{'params': full_params_test, 'context': context}]
 
             # No valid neighbor found, skip test and just evaluate our own params
             self.status = 'NEEDS_INITIAL_F'
@@ -298,6 +326,10 @@ class LBFGSBJob(Job):
         """Main dispatcher for L-BFGS-B state machine."""
         context = result['context']
         sub_type = context.get('sub_type', 'NONE')
+
+        if sub_type == 'LBFGS_LOCAL':
+            self._is_finished = True
+            return []
 
         if sub_type == 'LBFGS_NEIGHBOR_TEST':
             neighbor_fitness = self._value(result)
@@ -356,11 +388,14 @@ class LBFGSBJob(Job):
         """
         h = self.fd_step * self._scale
         ug = self._user_grad_opt(user_grad_full)
+        if self._emulation is not None:
+            ug = self._predicted_gradient(x)
         probes = {}
         per_dim_cost = 2 if self.lbfgsb_gradient_method == "central" else 1
         for i in range(self.n_opt_dims):
             if np.isfinite(ug[i]):
-                self.sampler.target_calls_saved_by_user_gradient += per_dim_cost
+                if self._emulation is None:
+                    self.sampler.target_calls_saved_by_user_gradient += per_dim_cost
                 continue
             up_ok = self._periodic[i] or x[i] + h[i] <= self._hi[i]
             dn_ok = self._periodic[i] or x[i] - h[i] >= self._lo[i]
@@ -377,6 +412,66 @@ class LBFGSBJob(Job):
         self._grads[gid] = {'x': x, 'h': h, 'user': ug, 'probes': probes,
                             'sent': set(), 'f': None, 'hess': None,
                             'dq': {}, 'q0': None, 'f_raw': None}
+
+    def _curvature(self):
+        """The inverse Hessian of the objective in z that the next step would
+        use, as a matrix. None if the run has no curvature yet."""
+        columns = [self._two_loop(e) for e in np.eye(self.n_opt_dims)]
+        if columns[0] is None:
+            return None
+        H = -np.column_stack(columns)
+        return 0.5 * (H + H.T)
+
+    def _predicted_gradient(self, x):
+        """Per optimised parameter: the emulator's derivative of the objective
+        where it may stand in for a finite difference (``trusted_components``),
+        NaN where the derivative is measured."""
+        nan = np.full(self.n_opt_dims, np.nan)
+        if self._measure_all:
+            self._measure_all = False
+            return nan
+        H = self._curvature()
+        if H is None:
+            return nan
+        mean, sigma = self._emulation.predict_gradient(
+            self._construct_full_params_for_task(x), self.opt_dims)
+        g = -mean * self._scale
+        s = self._emulation.gradient_sigmas * sigma * self._scale
+        # A global start ends on a measured gradient (see _end).
+        use = trusted_components(g, s, H, self.ftol_eff,
+                                 may_end=self.type != 'INITIAL_OPTIMIZATION')
+        return np.where(use, g / self._scale, np.nan)
+
+    def _gradient_noise(self):
+        """Standard deviation of a finite-difference derivative by each
+        optimised parameter from the noise of the target (0 if not known)."""
+        factor = np.sqrt(0.5) if self.lbfgsb_gradient_method == 'central' else np.sqrt(2.0)
+        return factor * self.sampler.lbfgsb_noise / (self.fd_step * self._scale)
+
+    def _remeasure(self):
+        """Measure the whole gradient at the current point and go on from there."""
+        if self._predicted_pair is not None:
+            # The measured gradient makes the curvature pair of the last step anew.
+            self.pending_s_k, self.pending_g_old, kept = self._predicted_pair
+            if kept:
+                self.s_hist.pop()
+                self.y_hist.pop()
+        self._measure_all = True
+        return self._begin_gradient(self._new_gid())
+
+    def _end(self, converged, bounded=False):
+        """End the run, unless only the emulator says so.
+
+        With predicted components in the gradient the run goes on from a
+        measured gradient instead. The exception is a cell run that ends
+        because the expected gain is below the tolerance (``bounded``):
+        ``trusted_components`` has bounded that gain. The end points of the
+        global starts are compared with each other, so those always end on a
+        measured gradient.
+        """
+        if self._g_predicted and not (bounded and self.type != 'INITIAL_OPTIMIZATION'):
+            return self._remeasure()
+        return self._finish(converged=converged)
 
     def _add_hessian_probes(self, gid):
         """Plan the second-difference probes of the Hessian at the point of gradient gid.
@@ -545,6 +640,15 @@ class LBFGSBJob(Job):
         store = self._grads[self._gid]
         g_new = self._assemble_gradient(store)
         self.current_gradient = g_new
+        if self._emulation is not None:
+            measured = ~np.isfinite(store['user'])
+            self._g_predicted = not measured.all()
+            self._emulation.gradient_components_predicted += int((~measured).sum())
+            if measured.any():
+                dims = [d for d, m in zip(self.opt_dims, measured) if m]
+                self._emulation.learn_gradient(
+                    self._construct_full_params_for_task(store['x']), dims,
+                    (-g_new / self._scale)[measured], self._gradient_noise()[measured])
         if self._derived:
             self._jac = self._assemble_jacobian(store)
 
@@ -559,6 +663,7 @@ class LBFGSBJob(Job):
                 self.pending_s_k = None
                 self.pending_g_old = None
 
+        self._predicted_pair = None
         if self.pending_s_k is not None:
             s_k = self.pending_s_k
             y_k = g_new - self.pending_g_old
@@ -567,10 +672,13 @@ class LBFGSBJob(Job):
             ys = float(np.dot(y_k, s_k))
             yn = float(np.linalg.norm(y_k))
             sn = float(np.linalg.norm(s_k))
-            if ys > 1e-10 * max(yn * sn, 1e-30):
+            kept = ys > 1e-10 * max(yn * sn, 1e-30)
+            if kept:
                 self.s_hist.append(s_k)
                 self.y_hist.append(y_k)
                 self.last_gamma = ys / max(yn * yn, 1e-300)
+            if self._g_predicted:
+                self._predicted_pair = (s_k, self.pending_g_old, kept)
             self.pending_s_k = None
             self.pending_g_old = None
 
@@ -776,11 +884,11 @@ class LBFGSBJob(Job):
         dmax = float(np.max(np.abs(d)))
         if dmax == 0.0 or gd >= 0.0:
             # Every component of the gradient is held by a bound: stationary.
-            return self._finish(converged=True)
+            return self._end(converged=True)
         if self.Hinv is not None and scaled and -0.5 * gd < self.ftol_eff:
             # -g.d/2 is the decrease the quadratic model expects from a Newton
             # step. Below the function tolerance there is nothing left to gain.
-            return self._finish(converged=True)
+            return self._end(converged=True, bounded=True)
 
         alpha0 = 1.0 if scaled else FIRST_STEP / dmax
         if merit is not None:
@@ -887,6 +995,9 @@ class LBFGSBJob(Job):
                 ls['probe_gid'] = None
 
         j = ls['decided']
+        if self._g_predicted and j >= min(MAX_RUNGS_PREDICTED, len(ls['alphas'])):
+            # The step along a gradient with predicted components does not improve.
+            return self._remeasure()
         if j >= len(ls['alphas']):
             # No rung improves on the current point: stationary within the resolution.
             return self._finish(converged=True)
@@ -914,7 +1025,7 @@ class LBFGSBJob(Job):
             viol, mu = ls['merit']
             change = np.abs(f_old + mu * viol - f_new - mu * ls['viol'][j])
         reached_ftol = change < self.ftol_eff
-        if self.iteration >= self.lbfgsb_max_iter or reached_ftol:
+        if self.iteration >= self.lbfgsb_max_iter:
             # Converged only via the tolerance, not by running out of iterations.
             return self._finish(converged=bool(reached_ftol))
 
@@ -922,6 +1033,9 @@ class LBFGSBJob(Job):
         # gradient eval lands.
         self.pending_s_k = dz
         self.pending_g_old = g_old
+        self._predicted_pair = None      # the pair of the step before this one stands
+        if reached_ftol:
+            return self._end(converged=True)
 
         self._trust = max(2.0 * float(np.max(np.abs(dz))), 4.0 * self.fd_step)
 
@@ -961,7 +1075,7 @@ class LBFGSBJob(Job):
         first for a step from curvature information, rungs otherwise.
         Neither changes which rung is accepted.
         """
-        if not self.wants_speculation:
+        if not self.wants_speculation or self._g_predicted:
             return None
         ls = self._ls
         order = ('probe', 'rung') if ls['scaled'] else ('rung', 'probe')

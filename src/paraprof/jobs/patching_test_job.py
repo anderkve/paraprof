@@ -32,6 +32,9 @@ class PatchingTestJob(Job):
             'grid_idx': self.grid_idx,
             'wave_number': self.wave_number
         }
+        if not self.sampler.derived_mode and self.known_fitness is None:
+            # the test only counts if it beats the cell by min_gain
+            context['beat'] = float(self.current_best_fitness + self.min_gain)
         return [{'params': full_params, 'context': context}]
 
     def process_result(self, result):

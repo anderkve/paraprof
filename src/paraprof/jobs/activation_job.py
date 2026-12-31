@@ -101,10 +101,16 @@ class ActivationJob(Job):
         self.evals_remaining = self.pop_size
 
     def start(self):
+        skip = ()
+        emulation = self.sampler.emulation
+        if emulation is not None and self._n_warm_start_slots > 0 and not self.sampler.derived_mode:
+            # Points the emulator puts surely below the warm start keep -inf.
+            skip = emulation.below_first(self.all_full_params)
+            self.evals_remaining -= len(skip)
         return [
             {'params': full_params,
              'context': {'type': self.type, 'job_id': self.id, 'point_idx': i}}
-            for i, full_params in enumerate(self.all_full_params)
+            for i, full_params in enumerate(self.all_full_params) if i not in skip
         ]
 
     def process_result(self, result):

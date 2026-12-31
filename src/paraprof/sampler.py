@@ -13,6 +13,7 @@ from .exceptions import (
 from .sample_io import create_sample_writer, read_samples
 from .phases import PHASE_UNKNOWN
 from .volume import normalize_volume_config
+from .emulation import Emulation
 from .derived_constants import (
     PROJECT_MARGIN, RECHECK_MIN_GAIN, RECHECK_NEIGHBOUR_SEEDS, RECHECK_RING,
     RECHECK_RING_SEEDS, RECHECK_POOL_SEEDS, RECHECK_SAME_SEED, RECHECK_DISTINCT,
@@ -151,6 +152,8 @@ class ProfileProjector:
                  refine_initial_points=False,
                  # Optional user-supplied gradient
                  grad_func=None,
+                 # Optional emulator of the target
+                 emulator=None,
                  # Feature toggles
                  use_clustering=True,
                  refinement_direct_eval=False,
@@ -193,6 +196,19 @@ class ProfileProjector:
             Provided components replace finite-difference evaluations; the
             saved calls are counted in
             ``sampler.target_calls_saved_by_user_gradient``.
+        emulator : object, optional
+            An emulator of ``target_func`` that learns during the scan
+            (default: None). It has the methods ``learn(x, value)`` and
+            ``predict(x) -> (mean, sigma)``, and optionally
+            ``learn_gradient(x, dims, gradient, sigma)`` and
+            ``predict_gradient(x, dims) -> (mean, sigma)``; see
+            ``paraprof.emulation``. It lives in the master. An evaluation
+            whose only use is a comparison is skipped when the prediction
+            settles the comparison, and predicted gradient components replace
+            finite differences where their uncertainty allows. The grid
+            values of a scan are still true evaluations. Not used in the cell
+            jobs of a projection over derived quantities; its gradients are
+            not used together with ``grad_func``.
 
         Core Tuning Parameters
         ----------------------
@@ -333,6 +349,12 @@ class ProfileProjector:
                     'activation_depth': int,       # Default: 1
                 },
 
+                'emulator': {
+                    'sigmas': float,               # Default: 3.0
+                    'gradients': bool,             # Default: True
+                    'gradient_sigmas': float,      # Default: 2.0
+                },
+
                 'clustering': {
                     'method': str,                 # Default: 'dbscan'
                     'eps': float,                  # Default: None (auto-estimated)
@@ -394,6 +416,16 @@ class ProfileProjector:
         of interest, so the result holds the same cells as with depth 1;
         their evaluations are lost.
 
+        The ``emulator`` sub-dict controls the use of an ``emulator``. An
+        evaluation whose only use is a comparison is skipped if the
+        prediction is ``sigmas`` standard deviations below the value to beat.
+        ``gradients=False`` leaves the emulator's gradients unused. A
+        predicted gradient component is taken to be uncertain by
+        ``gradient_sigmas`` standard deviations; it replaces a finite
+        difference if the gain that the uncertainties of all predicted
+        components could hide is below the function tolerance or a quarter
+        of the gain the step promises.
+
         The ``basin_detection`` sub-dict controls the initial-optimization
         stage: a rolling Latin-hypercube multistart whose converged optima are
         clustered into basins. A Boender-Rinnooy Kan Bayesian stopping rule
@@ -443,6 +475,17 @@ class ProfileProjector:
                 "grad_func must be callable or None",
                 parameter="grad_func", value=grad_func,
             )
+
+        if emulator is not None:
+            needed = ['learn', 'predict']
+            if hasattr(emulator, 'predict_gradient'):
+                needed.append('learn_gradient')
+            missing = [m for m in needed if not callable(getattr(emulator, m, None))]
+            if missing:
+                raise ConfigurationError(
+                    f"emulator lacks the method(s) {', '.join(missing)}",
+                    parameter="emulator", value=type(emulator).__name__,
+                )
 
         # Validate and set bounds
         self.bounds = np.array(bounds)
@@ -610,6 +653,12 @@ class ProfileProjector:
                 'activation_depth': 1,
             },
 
+            'emulator': {
+                'sigmas': 3.0,
+                'gradients': True,
+                'gradient_sigmas': 2.0,
+            },
+
             'clustering': {
                 'method': 'dbscan',
                 'eps': None,
@@ -773,6 +822,8 @@ class ProfileProjector:
         # grad_func counters (all projections).
         self.target_calls_saved_by_user_gradient = 0
         self.user_gradient_errors = 0
+        # The emulator and the settings of its use (emulation.py); None without one.
+        self.emulation = Emulation(emulator, **config['emulator']) if emulator is not None else None
         self.global_max_target_val = -np.inf
         self.global_solution_pool = []  # Min-heap of (fitness, count, entry) tuples
         self.global_pool_counter = 0  # Unique counter for tiebreaking in heap

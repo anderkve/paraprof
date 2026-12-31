@@ -185,6 +185,28 @@ You can return either a length-`n_dims` array or a `{dim_index: value}` dict for
 
 Only the L-BFGS-B paths use the gradient; DE is gradient-free. `sampler.target_calls_saved_by_user_gradient` and `sampler.user_gradient_errors` track usage and fallbacks.
 
+### Emulators
+
+For an expensive target, an emulator that learns during the scan can spare part of the evaluations. Pass an object with these methods via `emulator`:
+
+```python
+class MyEmulator:
+    def learn(self, x, value): ...          # a target evaluation at the point x
+    def predict(self, x): ...               # -> (mean, sigma) of the target at x
+
+    # optional
+    def learn_gradient(self, x, dims, gradient, sigma): ...   # measured d target / d x[dims], and its noise
+    def predict_gradient(self, x, dims): ...                  # -> (mean, sigma), one entry per dim
+
+sampler = ProfileProjector(target_func=target, emulator=MyEmulator(), ...)
+```
+
+ParaProf passes the evaluations to `learn` as they come in and uses predictions in two places. An evaluation whose only use is a comparison (a DE trial against its parent, a patching test, an activation point against the warm start) is skipped when the prediction is `emulator.sigmas` standard deviations below the value to beat. In the L-BFGS-B runs, predicted gradient components replace finite differences where their uncertainty allows; the others are measured and passed to `learn_gradient`. The values at the grid points are always true evaluations.
+
+ParaProf relies on `sigma`: return `inf` where the emulator knows nothing, and expect lost accuracy from an emulator that is sure and wrong. The emulator runs in the master, which does nothing else meanwhile, so it pays off only when an evaluation takes much longer than a call to the emulator. It is not used in the cell jobs of a projection over derived quantities, and its gradients are not used together with `grad_func`.
+
+`examples/streamgp_emulator.py` has an emulator built on StreamGP, and `examples/run_with_emulator.py` runs a scan with it.
+
 ### Sample file formats
 
 Each evaluated point is one row of the sample file: `[params…, logL, phase]` — the `n_dims` parameter values, the target value, and an integer phase tag for the algorithm stage that produced the point. With `derived_names` the derived values follow as further columns, `[params…, logL, phase, derived…]`, NaN where an evaluation returned none. The whole run logs to one file; filtering on the phase column recovers any subset (e.g. the volume-sampling points). The format follows the `samples_output_file` extension:
@@ -282,6 +304,9 @@ Pass an `advanced_config` dict to set these:
 | `lbfgsb.cell_ftol`                 | `None`                         | Tolerance of the L-BFGS-B runs at grid points, in place of `lbfgsb.ftol`; the global starts keep `lbfgsb.ftol`. `1e-4` is far below what a contour shows and saves target calls. Some grid points can then end more than `1e-3` low |
 | `lbfgsb.gradient_method`           | `'forward'`                    | `'forward'` or `'central'` (~50% more calls)                     |
 | `lbfgsb.fd_step`                   | `'auto'`                       | Finite-difference step as a fraction of the bound extent. `'auto'` sets it from a noise estimate of the target |
+| `emulator.sigmas`                  | `3.0`                          | With an `emulator`: a comparison is settled if the prediction is this many standard deviations below the value to beat |
+| `emulator.gradients`               | `True`                         | Use the emulator's gradients, if it has them                     |
+| `emulator.gradient_sigmas`         | `2.0`                          | The uncertainty of a predicted gradient component is taken as this many standard deviations |
 | `lbfgsb.activation_depth` | `1` | How many cells ahead a cell inside the region of interest activates while workers are idle. Above 1 the extra cells get only idle workers and are dropped if they stay outside the region of interest, so the result holds the same cells. Can shorten the wall time on many workers at the cost of more evaluations |
 | `clustering.*`                     | auto-DBSCAN                    | Mode detection during refinement                                 |
 | `cross_projection.proximity_warm_start`       | `True`             | Swap one LHS seed for the best nearby past evaluation. |
@@ -343,6 +368,7 @@ paraprof/
 ├── src/paraprof/
 │   ├── sampler.py            # ProfileProjector (state + config)
 │   ├── master.py             # Master event loop
+│   ├── emulation.py          # Use of an emulator of the target
 │   ├── worker.py             # Worker event loop
 │   ├── jobs/                 # Optimization jobs (LBFGSB, DE, activation, patching, noise estimate, derived recheck)
 │   ├── interpolation.py      # Grid interpolation + clustering for refinement

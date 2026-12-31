@@ -117,6 +117,9 @@ class DEGridPointJob(Job):
                 'job_id': self.id,
                 'point_idx': i,
             }
+            if not sampler.derived_mode:
+                # the trial only counts if it beats the member it was made from
+                context['beat'] = float(grid_state['fitnesses'][i])
             task = {
                 'params': full_trial_params,
                 'context': context,
