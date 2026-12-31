@@ -133,7 +133,7 @@ YAML options:
                              'basin_detection'. See the paraprof README for the
                              full key list.
                              For an expensive likelihood consider
-                             'lbfgsb': {'ftol': 1e-4}.
+                             'lbfgsb': {'cell_ftol': 1e-4}.
                         Optional run-time keys:
     save_plots:              If true, paraprof writes its plots after each
                              projection, and with volume_sampling also the

@@ -69,7 +69,10 @@ class LBFGSBJob(Job):
 
         super().__init__(job_id, job_type, sampler)
 
-        self.lbfgsb_ftol = sampler.lbfgsb_ftol
+        # The end points of the global starts are compared to count the
+        # optima, so those runs keep their own tolerance.
+        self.lbfgsb_ftol = (sampler.lbfgsb_ftol if job_type == 'INITIAL_OPTIMIZATION'
+                            else sampler.lbfgsb_cell_ftol)
         self.lbfgsb_max_iter = sampler.lbfgsb_max_iter
         self.lbfgsb_gradient_method = sampler.lbfgsb_gradient_method
         if self.lbfgsb_gradient_method not in ("central", "forward"):

@@ -164,6 +164,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   evaluation for the whole scan. Completed sends are now dropped as it goes.
 
 ### Added
+- **A function tolerance for the L-BFGS-B runs at grid points.**
+  `advanced_config['lbfgsb']['cell_ftol']` replaces `lbfgsb.ftol` in the runs
+  at grid points: the polish after DE, the `'lbfgsb'` loop, and the runs
+  started by patching, by refinement and by the recheck of a derived
+  projection. The global starts keep `ftol`. The default `None` uses `ftol`
+  everywhere, as before. The end points of the global starts are merged into
+  distinct optima by their distance, and the stopping rule counts those. With
+  a loose `ftol` the end points of one optimum can lie too far apart to
+  merge. With `ftol = 1e-4`, which the README suggested, the global starts
+  took 52,000 to 53,000 target calls on Rosenbrock in 4 parameters, against
+  7,300 to 15,800 at the default, and 121,000 to 129,000 against 12,000 to
+  16,400 on a 10-parameter fit (3 seeds). On five other targets they took 14
+  to 43 % fewer. With `cell_ftol = 1e-4` and `ftol` at its default the global
+  starts are unchanged, and the target calls after them fell by 39 to 45 % on
+  the 10-parameter fit, 24 % on `octant_6d`, 16 % on Rosenbrock and 9 % on
+  Levy, in one 2D projection each; on Himmelblau and two 6-parameter fits
+  they changed by at most 1 %. The looser tolerance costs accuracy. In single
+  projections no grid point ended more than 1e-3 below its value at the
+  default, except on the 10-parameter fit with `'de'`, where 0 to 2 % did.
+  With five projections of that fit 2 to 4 % did (2 seeds), the largest loss
+  1e-2. With `cell_ftol = 1e-6` and one projection none did, and the target
+  calls after the global starts fell by 24 to 37 %. On Rosenbrock with three
+  projections, 4, 14 and 15 of the 67 grid points of the (x1, x3) projection
+  ended 0.2 to 0.5 below a polished reference, in the other branch of x0,
+  against 0, 12 and 11 at the default. The README now suggests `cell_ftol`
+  where it suggested `ftol`.
 - **Projections over derived quantities.** A target may return
   `(logL, derived)`, with `derived` an array or a `{name: value}` dict, and
   `ProfileProjector(derived_names=[...])` declares the names. A projection

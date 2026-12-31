@@ -93,6 +93,37 @@ def test_more_workers_shorten_the_scan():
     assert many['mean_busy_workers'] > 10.0
 
 
+def bowl4(x):
+    """gauss4 with a quartic term, so that a run takes several steps."""
+    d = np.asarray(x, dtype=float) - CENTRE
+    q = float(d @ M @ d)
+    return -10.0 - 0.5 * q - 0.05 * q * q
+
+
+def calls(out, global_starts):
+    """Evaluations of the global starts, or of everything else."""
+    job_type = np.array(out['timeline'][3])
+    return int(np.sum((job_type == 'INITIAL_OPTIMIZATION') == global_starts))
+
+
+def cell_values(out):
+    solutions = out['results'][-1]['coarse_solution']['solutions']
+    return {cell: entry['likelihood'] for cell, entry in solutions.items()}
+
+
+def test_cell_ftol_applies_to_the_runs_at_grid_points_only():
+    tight = scan(bowl4, 3)
+    loose = scan(bowl4, 3, cell_ftol=1e-3)
+    assert calls(loose, True) == calls(tight, True)
+    assert loose['global_max'] == tight['global_max']
+    assert calls(loose, False) < 0.8 * calls(tight, False)
+    a, b = cell_values(tight), cell_values(loose)
+    assert a.keys() == b.keys()
+    assert max(abs(a[cell] - b[cell]) for cell in a) < 1e-2
+    # ftol applies to the global starts as well
+    assert calls(scan(bowl4, 3, ftol=1e-3), True) != calls(tight, True)
+
+
 @pytest.mark.parametrize('method', ['lbfgsb', 'de'])
 def test_projection_without_profiled_parameters(method):
     # Every parameter is projected: each cell is one evaluation at its node.

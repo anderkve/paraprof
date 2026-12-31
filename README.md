@@ -278,7 +278,8 @@ Pass an `advanced_config` dict to set these:
 | `de.convergence_window`            | `3`                            | Generations of no-improvement before DE declares convergence     |
 | `de.allow_early_DE_exit`           | `True`                         | Cells whose neighbours agree on the profiled argmax run one DE generation, then the L-BFGS-B polish (see below). Set `False` for multimodal-inner targets |
 | `de.num_generations`               | `100000`                       | Hard cap on DE generations                                       |
-| `lbfgsb.ftol`                      | `1e-9`                         | L-BFGS-B function tolerance. For a profile likelihood `1e-4` is far below what a contour shows and saves iterations |
+| `lbfgsb.ftol`                      | `1e-9`                         | L-BFGS-B function tolerance. With a loose value the global starts can count one optimum as several and then run far longer |
+| `lbfgsb.cell_ftol`                 | `None`                         | Tolerance of the L-BFGS-B runs at grid points, in place of `lbfgsb.ftol`; the global starts keep `lbfgsb.ftol`. `1e-4` is far below what a contour shows and saves target calls. Some grid points can then end more than `1e-3` low |
 | `lbfgsb.gradient_method`           | `'forward'`                    | `'forward'` or `'central'` (~50% more calls)                     |
 | `lbfgsb.fd_step`                   | `'auto'`                       | Finite-difference step as a fraction of the bound extent. `'auto'` sets it from a noise estimate of the target |
 | `lbfgsb.activation_depth` | `1` | How many cells ahead a cell inside the region of interest activates while workers are idle. Above 1 the extra cells get only idle workers and are dropped if they stay outside the region of interest, so the result holds the same cells. Can shorten the wall time on many workers at the cost of more evaluations |
