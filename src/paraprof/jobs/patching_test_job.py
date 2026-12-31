@@ -16,7 +16,7 @@ class PatchingTestJob(Job):
         self.cell_value = sampler.derived_cell_value(grid_idx)
         # A gain below what an L-BFGS-B run takes as converged is not one:
         # two optima of equal height would otherwise be swapped back and forth.
-        self.min_gain = max(sampler.lbfgsb_ftol, 4.0 * sampler.lbfgsb_noise)
+        self.min_gain = max(sampler.lbfgsb_cell_ftol, 4.0 * sampler.lbfgsb_noise)
         self.test_fitness = None
         self.will_update = False
         # Set for a point that is known to beat the cell. It is evaluated

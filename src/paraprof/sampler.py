@@ -327,6 +327,7 @@ class ProfileProjector:
 
                 'lbfgsb': {
                     'ftol': float,                 # Default: 1e-9
+                    'cell_ftol': float,            # Default: None (same as ftol)
                     'gradient_method': str,        # Default: 'forward'
                     'fd_step': 'auto'|float,       # Default: 'auto'
                     'activation_depth': int,       # Default: 1
@@ -373,6 +374,14 @@ class ProfileProjector:
         60 evaluations, logged) and sets the step to about
         ``sqrt(noise / curvature)``. A run stops once an accepted step
         changes the target by less than ``max(ftol, 4 * noise)``.
+
+        ``cell_ftol`` replaces ``ftol`` in the runs at grid points; the
+        global starts keep ``ftol``. The end points of the global starts are
+        compared to count the distinct optima, and with a loose tolerance
+        those of one optimum can end too far apart to be merged. A looser
+        ``cell_ftol`` (e.g. 1e-4) saves evaluations at the grid points
+        without that effect. A run can stop ten or more tolerances below its
+        optimum.
 
         In an ``optimization_method='lbfgsb'`` projection a cell is optimised
         as soon as its activation returns and activates its neighbours as
@@ -595,6 +604,7 @@ class ProfileProjector:
 
             'lbfgsb': {
                 'ftol': DEFAULT_LBFGSB_FTOL,
+                'cell_ftol': None,
                 'gradient_method': 'forward',
                 'fd_step': DEFAULT_LBFGSB_FD_STEP,
                 'activation_depth': 1,
@@ -669,6 +679,8 @@ class ProfileProjector:
         # L-BFGS-B configuration
         lb = config['lbfgsb']
         self.lbfgsb_ftol = lb['ftol']
+        # Tolerance of the runs at grid points. The global starts use ftol.
+        self.lbfgsb_cell_ftol = lb['ftol'] if lb['cell_ftol'] is None else lb['cell_ftol']
         self.lbfgsb_gradient_method = lb['gradient_method']
         fd_step = lb['fd_step']
         if not (fd_step == 'auto'
@@ -3101,7 +3113,7 @@ class ProfileProjector:
         jobs = []
         if wave_number == 0 and self.derived_mode:
             # A cell whose value another job found is optimised from that point.
-            min_gain = max(self.lbfgsb_ftol, 4.0 * self.lbfgsb_noise)
+            min_gain = max(self.lbfgsb_cell_ftol, 4.0 * self.lbfgsb_noise)
             roi_cutoff = self.global_max_target_val - self.roi_threshold
             for grid_idx in self.population:
                 if only is not None and grid_idx not in only:
